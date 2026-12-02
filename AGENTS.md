@@ -74,6 +74,14 @@ for every repository. These rules apply with or without SpecKit.
 - Work from current `master` unless local guidance says otherwise.
 - Keep branches and pull requests focused. Use Conventional Commit messages and
   pull-request titles; Payload Bay uses squash merges.
+- Before creating a branch, read "Naming Branches" in the repository's
+  `CONTRIBUTING.md`, or the
+  [organization default](https://github.com/payloadbay/.github/blob/master/CONTRIBUTING.md#twisted_rightwards_arrows-naming-branches).
+  The `Branch Name` check rejects other names, and a pull request's branch
+  cannot be renamed afterwards.
+- Never force-push or delete a default branch, or rewrite commits that are
+  already merged. The shared `baseline:no-force-push` ruleset blocks it; if a
+  maintainer must do it, they disable that ruleset temporarily.
 - For non-trivial work, use an existing GitHub issue or agree the intended
   outcome in an issue or Discussion before substantial implementation. Do not
   create unnecessary issues for trivial mechanical changes.
