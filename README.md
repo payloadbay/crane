@@ -6,33 +6,149 @@ an outbound authenticated connection.
 
 Tracking: [Core #18](https://github.com/payloadbay/payloadbay/issues/18).
 
-**Unreleased development agent.** The matching Core transport lives on the
-`feat/18-runner-transport` branch and has passed a real Next.js/agent/private
-receiver check. It is not in a published Core release. Do not point this
-prototype at production or treat it as a general ngrok reverse proxy.
+**Unreleased development agent.** It speaks the Core Runner transport (Core pull
+request #19, merged) and works for both a configured destination and a Runner
+target in a forwarding target group (Core pull request #49, merged). Neither is in
+a published Core release yet. Do not point this prototype at production or treat it
+as a general ngrok reverse proxy.
 
-Node 22.23.5 or newer is required. Run checks with `bun run test`.
-No runtime dependency or install token is required. Run `bun install` to
-install the development-only push hook; `bun run check` matches its checks.
+Node 22.23.5 or newer is required. No runtime dependency or install token is
+required. Run `bun install` to install the development-only push hook;
+`bun run check` runs the syntax checks and the tests with an 80% line and function
+coverage minimum, and matches the hook and CI.
 
-Set `PAYLOADBAY_URL` to the server HTTPS origin, `PAYLOADBAY_RUNNER_TARGET` to the
-operator-approved local HTTP(S) URL and `PAYLOADBAY_RUNNER_TOKEN` in your secret
-environment. Run `bun run start`. The URL and credential are never command-line
-arguments. The server cannot select a local target or force redirect following.
-Plain HTTP server connections are allowed only on loopback for development.
+## Install
 
-The proposed protocol has `POST /api/v1/runner/claim` return 204 when idle or a
-bounded JSON delivery with `id`, `leaseToken`, `leaseExpiresAt`, `method`, `headers`
-and `bodyBase64`, plus a stable `idempotencyKey` shared across retries of the
-same logical send. `POST /api/v1/runner/deliveries/:id/complete` reports the lease
-and a bounded response or network failure. Both endpoints require the matching unreleased Core transport.
-The matching Core draft enforces revocable destination-scoped credentials, durable
-leases, expiry/fencing, destination backpressure and retained attempts.
-Customer access must remain within the organization boundary.
+The agent has no runtime dependencies. Clone the repository and run it with
+Node 22.23.5 or newer; there is nothing to build.
 
-The Runner forwards original bytes to its fixed target, does not follow local
-redirects, and reports up to 64 KiB of response bytes. Larger responses are
-reported as a delivery failure. Shutdown cancels work without claiming success.
-If the receiver acted but the acknowledgement was lost, a later lease may deliver
-again. Receivers should deduplicate using `x-payloadbay-delivery-id`; this is
-at-least-once transport, never an exactly-once guarantee.
+```sh
+git clone https://github.com/payloadbay/runner.git
+cd runner
+```
+
+## Get a token
+
+In Core, create the Runner credential through the API with an account or API key
+that has `destinations.configure` and `payload.read`:
+
+- for a forwarding target (`"kind": "runner"`): `POST /api/v1/targets/{targetId}/runner`
+- for a destination: `POST /api/v1/destinations/{destinationId}/runner`, then publish
+  the route again
+
+The response contains a `pabr_...` token, shown once. Posting again rotates it and
+revokes the previous one; `DELETE` revokes it. Keep it in your secret store and pass
+it only through `PAYLOADBAY_RUNNER_TOKEN`. Core accepts only this token on the two
+Runner endpoints, as `Authorization: Bearer pabr_...`.
+
+## Run
+
+Configuration is environment only. The server URL, local target and credential are
+never command-line arguments, and none of them is written to logs.
+
+| Variable                          | Required | Default | Meaning                                                                                               |
+| --------------------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| `PAYLOADBAY_URL`                  | yes      |         | Payload Bay HTTPS origin, no path. Plain HTTP is accepted only on loopback, for development.          |
+| `PAYLOADBAY_RUNNER_TARGET`        | yes      |         | The local HTTP(S) URL deliveries are sent to. The server can never change it.                         |
+| `PAYLOADBAY_RUNNER_TOKEN`         | yes      |         | Runner credential (`pabr_...`) from Core. Keep it in local secret storage.                            |
+| `PAYLOADBAY_RUNNER_POLL_INTERVAL_MS` | no    | 2000    | Pause between polls while idle (250 to 10000). Values above 10000 are rejected at start-up so the Runner always polls well inside Core's 20 second presence window. |
+| `PAYLOADBAY_RUNNER_TIMEOUT_MS`    | no       | 15000   | Longest wait for the local receiver (1000 to 60000), further bounded by the lease.                    |
+| `PAYLOADBAY_RUNNER_MAX_BACKOFF_MS` | no      | 10000   | Cap on the reconnect backoff after transport failures (1000 to 10000; larger values are rejected). Core calls a Runner disconnected after 20 seconds without a poll. |
+| `PAYLOADBAY_RUNNER_GRACE_MS`      | no       | 10000   | How long a delivery in flight may finish after a stop signal (0 to 120000).                           |
+
+```sh
+export PAYLOADBAY_URL=https://payloadbay.example
+export PAYLOADBAY_RUNNER_TARGET=http://localhost:3000/webhooks
+export PAYLOADBAY_RUNNER_TOKEN=...   # from your secret store
+node src/cli.mjs                    # or: bun run start
+```
+
+The Runner prints a start message and one line per event (`delivery reported`,
+`transport unavailable`) and never prints the token, the target URL or any payload.
+It exits with code 1 for a malformed configuration or a rejected credential.
+
+## Behavior
+
+- **Polling is the connection.** The Runner calls `POST /api/v1/runner/claim`
+  repeatedly. An idle poll returns 204 and is the heartbeat: a Runner target in
+  Core is healthy only while its Runner keeps polling. When a delivery is waiting
+  the Runner takes it and immediately polls again, so a backlog drains without the
+  idle pause.
+- **Disconnect and reconnect.** A claim that fails (network drop, connection
+  reset, timeout, `5xx`, `429`) is retried with exponential backoff and full jitter,
+  starting at the poll interval and capped at `PAYLOADBAY_RUNNER_MAX_BACKOFF_MS`.
+  The delay resets after any success, so a Runner reconnects by itself when Core
+  comes back. While it is offline Core marks a Runner target disconnected after 20
+  seconds and sends events to the next healthy target, or queues them.
+  If the connection drops while a claim response is still arriving, the Runner
+  never learns the lease token and does not call the receiver; Core lets that lease
+  expire and treats the delivery as failed (`runner_lease_expired`), then redelivers.
+- **Acknowledgement.** After the receiver answers, the Runner reports the result
+  and keeps retrying the identical report (short backoff) until the lease ends. Core
+  accepts a repeat of the same report, so a dropped connection around the
+  acknowledgement cannot lose or change the outcome. `409` (`stale_delivery`,
+  `delivery_result_changed`) or `400` means Core will not take the report; the
+  Runner stops retrying it, logs `delivery lease lost` and continues. If Core stays
+  unreachable until the lease ends, the Runner backs off like any failed poll.
+- **Invalid deliveries.** A delivery the Runner refuses to forward (malformed, body over
+  1 MiB, bad headers or method) is acknowledged as `local_delivery_failed` within its
+  lease so Core fails over at once; the receiver is never called. An envelope without a
+  usable id and lease token cannot be acknowledged and is dropped; Core then fails it
+  when the lease expires.
+- **Rejected credential.** `401` or `403` (revoked, rotated, or the creator lost
+  access), on a claim or an acknowledgement, is permanent: the Runner stops with
+  exit code 1 instead of retrying.
+- **Graceful shutdown.** On `SIGINT` or `SIGTERM` the Runner stops claiming new
+  work, lets the delivery in flight finish and be acknowledged (retries included, up
+  to `PAYLOADBAY_RUNNER_GRACE_MS`) and exits 0. If the receiver or Core is still
+  busy after the grace period the delivery is cancelled and never reported as a
+  success; its lease expires and Core redelivers or fails over. A second signal
+  exits immediately with code 130.
+- **Bytes and redirects.** Original request bytes go to the fixed target, local
+  redirects are not followed and up to 64 KiB of the response is reported. Larger
+  responses are reported as a delivery failure. The server cannot select the
+  target, and `host` and hop-by-hop headers are dropped.
+- **At least once.** If the receiver acted but the acknowledgement was lost, a
+  later lease may deliver again. Receivers should deduplicate on
+  `x-payloadbay-delivery-id`; this is at-least-once transport, never exactly-once.
+
+## Protocol
+
+Both endpoints require `Authorization: Bearer <token>` and answer with
+`cache-control: no-store`. Errors use the envelope
+`{ "error": { "code", "message", "correlationId" } }`.
+
+`POST /api/v1/runner/claim` returns `204` when idle, or `200` with one delivery:
+`id`, `leaseToken`, `leaseExpiresAt`, `method`, `headers`, `bodyBase64` and a stable
+`idempotencyKey` (64 hexadecimal characters) shared by every attempt of the same
+logical send. Core only hands out a delivery with more than one second of lease
+left and never hands the same lease out twice. The Runner refuses a delivery that
+has under a second left, bounds the local call by the remaining lease, and sends
+`idempotencyKey` to the receiver as `x-payloadbay-delivery-id`.
+
+`POST /api/v1/runner/deliveries/:id/complete` takes
+`{ "leaseToken": "...", "result": ... }` where `result` is
+`{ "status", "bodyBase64", "contentType" }` (at most 64 KiB of response) or
+`{ "networkError": "local_delivery_failed" }`, and answers `204`. A repeat of the
+same report is accepted; an expired, superseded, foreign or revoked lease gets
+`409 stale_delivery`, a different report for the same lease `409
+delivery_result_changed`, and a malformed body `400 invalid_input`.
+
+Core classifies the reported status like an HTTP target response: `2xx` succeeds,
+`3xx`, `408`, `425`, `429` and `5xx` hold the target and fail over, other `4xx`
+fail the event. The Runner reports the receiver's status unchanged.
+
+The same two endpoints serve a credential created for a Core destination and one
+created for a Runner target in a forwarding target group; the agent cannot tell
+them apart and needs no configuration for either.
+
+## Layout
+
+- `src/agent.mjs` validates configuration and performs one claim, local delivery
+  and acknowledgement, retried until the lease ends (`runOnce`).
+- `src/loop.mjs` is the polling loop with backoff and graceful stop (`runLoop`).
+- `src/cli.mjs` is the entry point and signal handling.
+- `tests/` use real local HTTP servers for Core and the receiver. `tests/support.mjs`
+  is a local stand-in for the Core Runner transport; `tests/protocol.test.mjs` covers
+  the contract, lease expiry, authentication failures, `5xx` backoff, dropped
+  connections mid-claim and mid-acknowledgement, reconnect and graceful shutdown.

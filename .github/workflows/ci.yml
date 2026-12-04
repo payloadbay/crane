@@ -14,5 +14,6 @@ jobs:
         with:
           node-version: 22.23.5
       - run: node --check src/agent.mjs
+      - run: node --check src/loop.mjs
       - run: node --check src/cli.mjs
-      - run: node --test tests/*.test.mjs
+      - run: node --test --experimental-test-coverage --test-coverage-include=src/*.mjs --test-coverage-lines=80 --test-coverage-functions=80 tests/*.test.mjs
