@@ -143,7 +143,9 @@ jobs:
           FILE: ${{ matrix.file }}
         run: |
           set -euo pipefail
-          (cd dist && grep -F " ${FILE}" SHA256SUMS | shasum -a 256 -c -)
+          # Git Bash on Windows has sha256sum; macOS has shasum.
+          if command -v sha256sum > /dev/null; then sum=(sha256sum -c -); else sum=(shasum -a 256 -c -); fi
+          (cd dist && grep -F " ${FILE}" SHA256SUMS | "${sum[@]}")
           chmod +x "dist/${FILE}"
           node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- "./dist/${FILE}"
       - name: Run the musl binary on Alpine
