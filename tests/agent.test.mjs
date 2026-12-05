@@ -87,26 +87,30 @@ test("local redirects are reported without widening network access", async () =>
 	);
 });
 
-test("lost acknowledgement remains uncertain and a later delivery retains its deduplication identity", async () => {
+test("an acknowledgement that never gets through is retried until the lease ends, then reported as not committed", async () => {
 	await fixture(
-		async ({ config, deliveries, reports }) => {
-			await assert.rejects(runOnce(config));
-			await assert.rejects(runOnce(config));
-			assert.equal(deliveries.length, 2);
-			assert.equal(reports.length, 2);
-			assert.equal(deliveries[0].id, deliveries[1].id);
+		async ({ config, deliveries, reports, setEnvelope }) => {
+			setEnvelope({ leaseExpiresAt: new Date(Date.now() + 2500).toISOString() });
+			await assert.rejects(runOnce(config), { message: "acknowledgement_not_committed" });
+			assert.equal(deliveries.length, 1, "the receiver is called once, only the report is retried");
+			assert.ok(reports.length > 1);
+			assert.ok(reports.every((report) => JSON.stringify(report) === JSON.stringify(reports[0])), "every retry carries the identical report");
 		},
 		{ dropAck: true },
 	);
 });
 
-test("expired and malformed deliveries never reach a private receiver", async () => {
+test("expired and malformed deliveries never reach a private receiver and are failed fast when the lease allows", async () => {
 	for (const invalid of [{ leaseExpiresAt: new Date(0).toISOString() }, { bodyBase64: "malformed!" }, { method: "CONNECT" }, { method: "GET" }, { headers: { test: "bad\r\nvalue" } }, { headers: { test: "a".repeat(16385) } }]) {
 		await fixture(async ({ config, setEnvelope, deliveries, reports }) => {
 			setEnvelope(invalid);
 			await assert.rejects(runOnce(config));
 			assert.equal(deliveries.length, 0);
-			assert.equal(reports.length, 0);
+			assert.deepEqual(
+				reports.map((report) => report.result),
+				invalid.leaseExpiresAt ? [] : [{ networkError: "local_delivery_failed" }],
+				"a refused delivery is reported as a local failure within its lease; an already expired lease has nothing to report",
+			);
 		});
 	}
 });
