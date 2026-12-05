@@ -12,15 +12,89 @@ target in a forwarding target group (Core pull request #49, merged). Neither is 
 a published Core release yet. Do not point this prototype at production or treat it
 as a general ngrok reverse proxy.
 
-Node 22.23.5 or newer is required. No runtime dependency or install token is
+Node 22.23.5 or newer is required to run from source or from npm (the standalone binary and the container image bring their own runtime). No runtime dependency or install token is
 required. Run `bun install` to install the development-only push hook;
-`bun run check` runs the syntax checks and the tests with an 80% line and function
+`bun run check` (Bun is needed for the release policy tests) runs the syntax checks and the tests with an 80% line and function
 coverage minimum, and matches the hook and CI.
 
 ## Install
 
-The agent has no runtime dependencies. Clone the repository and run it with
-Node 22.23.5 or newer; there is nothing to build.
+**Nothing is published yet.** The release workflow is in this repository, but no
+Runner release, package or image exists until a maintainer publishes the first
+release (`v0.1.0-alpha.1`). Until then, run the agent from a clone (see
+[Run from source](#run-from-source)). The three install options below describe what
+each release publishes. Releases are prereleases (`-alpha.N`, `-beta.N`, `-rc.N`)
+until `v1.0.0`: a prerelease never moves `latest`, so pin the exact version.
+
+Replace `0.1.0-alpha.1` below with the release you want.
+
+### Standalone binary (preferred)
+
+No Node, Bun or package manager is needed. Each release attaches one binary per
+platform and a `SHA256SUMS` file, and both are covered by GitHub build provenance
+attestations.
+
+| Platform                      | File                                  |
+| ----------------------------- | ------------------------------------- |
+| Linux x64 / arm64 (glibc)     | `payloadbay-runner-linux-x64`, `payloadbay-runner-linux-arm64` |
+| Linux x64 / arm64 (musl, Alpine) | `payloadbay-runner-linux-x64-musl`, `payloadbay-runner-linux-arm64-musl` |
+| macOS Apple silicon / Intel   | `payloadbay-runner-darwin-arm64`, `payloadbay-runner-darwin-x64` |
+| Windows x64                   | `payloadbay-runner-windows-x64.exe`   |
+
+```sh
+VERSION=0.1.0-alpha.1
+FILE=payloadbay-runner-linux-x64   # pick your platform from the table
+BASE=https://github.com/payloadbay/runner/releases/download/v$VERSION
+curl -fsSLO "$BASE/$FILE" -O "$BASE/SHA256SUMS"
+grep -F " $FILE" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
+gh attestation verify "$FILE" --repo payloadbay/runner   # optional, needs the GitHub CLI
+chmod +x "$FILE" && sudo mv "$FILE" /usr/local/bin/payloadbay-runner
+payloadbay-runner --version
+```
+
+There is deliberately no `curl | sh` installer: download, verify, then run. The
+binaries are not code signed, so the checksum and the attestation are the way to
+verify them. Like the Node agent, a binary reads its configuration from the
+environment only and never from a `.env` or `bunfig.toml` file in the working
+directory.
+
+### npm package
+
+The package `@payloadbay/runner` needs Node 22.23.5 or newer, or Bun, and has no
+dependencies. It installs the `payloadbay-runner` command.
+
+```sh
+npx @payloadbay/runner@0.1.0-alpha.1      # or: bunx @payloadbay/runner@0.1.0-alpha.1
+npm install --global @payloadbay/runner@0.1.0-alpha.1
+```
+
+It is published from the release workflow with npm provenance (trusted
+publishing); no npm token is stored anywhere.
+
+### Container image
+
+`ghcr.io/payloadbay/runner` is a multi-architecture (`linux/amd64`, `linux/arm64`)
+image with an SBOM and provenance. It is Node on Alpine, runs as the unprivileged
+`node` user, exposes no port, and stops cleanly on `SIGTERM` (for example
+`docker stop`). Tags are the exact version (`0.1.0-alpha.1`), the channel while it
+is a prerelease (`alpha`, `beta`, `rc`), and for stable releases also `1.2`, `1` and
+`latest`.
+
+```sh
+docker run --rm \
+  -e PAYLOADBAY_URL -e PAYLOADBAY_RUNNER_TARGET -e PAYLOADBAY_RUNNER_TOKEN \
+  ghcr.io/payloadbay/runner:0.1.0-alpha.1
+```
+
+Pass the token through the environment (or your orchestrator's secret store), never
+as an argument or in an image. A receiver on the host is reachable as
+`host.docker.internal` (add `--add-host=host.docker.internal:host-gateway` on
+Linux) or through a shared network.
+
+### Run from source
+
+Clone the repository and run it with Node 22.23.5 or newer; there is nothing to
+build.
 
 ```sh
 git clone https://github.com/payloadbay/runner.git
@@ -60,7 +134,7 @@ never command-line arguments, and none of them is written to logs.
 export PAYLOADBAY_URL=https://payloadbay.example
 export PAYLOADBAY_RUNNER_TARGET=http://localhost:3000/webhooks
 export PAYLOADBAY_RUNNER_TOKEN=...   # from your secret store
-node src/cli.mjs                    # or: bun run start
+payloadbay-runner                   # from source: node src/cli.mjs, or bun run start
 ```
 
 The Runner prints a start message and one line per event (`delivery reported`,
@@ -142,12 +216,28 @@ The same two endpoints serve a credential created for a Core destination and one
 created for a Runner target in a forwarding target group; the agent cannot tell
 them apart and needs no configuration for either.
 
+## Releases
+
+A maintainer publishes a GitHub Release for a tag `vMAJOR.MINOR.PATCH`, with an
+optional `-alpha.N`, `-beta.N` or `-rc.N` suffix (the first is `v0.1.0-alpha.1`),
+and marks suffixed versions as prereleases. `.github/workflows/release.yml` then
+validates the tag and the commit, and three jobs wait in the protected `release`
+environment for a reviewer: the binaries and checksums are attached to the release,
+the package is published to npm, and the image is pushed to GHCR. The version is
+taken from the tag at publish time and is never committed. Pull requests and
+manual runs build and smoke-test everything without publishing. To try the
+artifacts locally, `scripts/release/build-binaries.sh dist` builds the binaries
+(Bun 1.3.14) and `node scripts/release/smoke.mjs -- <command>` runs a command
+against the local Core stand-in.
+
 ## Layout
 
 - `src/agent.mjs` validates configuration and performs one claim, local delivery
   and acknowledgement, retried until the lease ends (`runOnce`).
 - `src/loop.mjs` is the polling loop with backoff and graceful stop (`runLoop`).
 - `src/cli.mjs` is the entry point and signal handling.
+- `deploy/Dockerfile` is the container image; `scripts/release/` builds and smoke-tests
+  the release artifacts and resolves the tag.
 - `tests/` use real local HTTP servers for Core and the receiver. `tests/support.mjs`
   is a local stand-in for the Core Runner transport; `tests/protocol.test.mjs` covers
   the contract, lease expiry, authentication failures, `5xx` backoff, dropped
