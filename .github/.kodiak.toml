@@ -1,0 +1,19 @@
+# Kodiak merge queue: https://kodiakhq.com/docs/config-reference
+# Served by the self-hosted kodiak-payloadbay GitHub App. Kodiak merges pull requests labelled
+# `automerge` one at a time: it updates the first queued pull request with master, waits for its
+# required checks and squash-merges it, so only one candidate revalidates after each merge.
+version = 1
+
+[merge]
+automerge_label = "automerge"
+method = "squash"
+# A queued pull request that is already up to date and green merges first, without a new run.
+prioritize_ready_to_merge = true
+# Matches the repository squash settings: the Conventional Commit PR title with its number, no body.
+message.title = "pull_request_title"
+message.include_pr_number = true
+message.body = "empty"
+
+[update]
+# Only the first queued pull request is updated, Renovate pull requests included. Renovate ignores
+# Kodiak's merge commits (gitIgnoredAuthors) and still rebases its own branch on a conflict.
