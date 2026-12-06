@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 
 // Policy tests for the release workflow, modelled on Core's single-container image policy. They read the workflow as
 // data so a change that weakens the release gate, the permissions or the pinning fails here, not at release time.
@@ -26,7 +26,7 @@ test("RP01 the workflow builds on pull requests, publishes only on a published r
 	assert.equal(workflow.on.workflow_dispatch ?? null, null, "a manual run takes no inputs and cannot ask to publish");
 	assert.doesNotMatch(source, /inputs\./);
 	assert.doesNotMatch(source, /pull_request_target/);
-	assert.deepEqual(publishers.sort(), ["publish-binaries", "publish-image", "publish-npm"]);
+	assert.deepEqual(publishers.sort(), ["publish-binaries", "publish-image"]);
 });
 
 test("RP02 only the publish jobs publish, and each needs the validation and the protected environment", () => {
@@ -34,7 +34,7 @@ test("RP02 only the publish jobs publish, and each needs the validation and the 
 		if (!publishers.includes(name)) {
 			assert.equal(job.environment, undefined, `${name} must not use the release environment`);
 			assert.ok(!job.steps.some(pushing), `${name} must not push`);
-			assert.doesNotMatch(runs(job), /npm publish|gh release (upload|create)|docker (push|login)|--push/, `${name} must not publish`);
+			assert.doesNotMatch(runs(job), /gh release (upload|create)|docker (push|login)|--push/, `${name} must not publish`);
 			assert.ok(!job.steps.some((step) => step.uses?.startsWith("docker/login-action@")), `${name} must not log in to a registry`);
 			continue;
 		}
@@ -46,7 +46,6 @@ test("RP02 only the publish jobs publish, and each needs the validation and the 
 
 	assert.equal(jobs.validate.if, "github.event_name == 'release'");
 	assert.deepEqual([jobs["publish-binaries"].needs].flat().sort(), ["binaries", "smoke-binaries", "validate"]);
-	assert.deepEqual([jobs["publish-npm"].needs].flat().sort(), ["npm-package", "validate"]);
 	assert.deepEqual([jobs["publish-image"].needs].flat().sort(), ["image", "validate"]);
 	assert.equal(jobs["publish-image"].steps.filter(pushing).length, 1);
 	assert.equal(Object.values(jobs).flatMap((job) => job.steps).filter(pushing).length, 1);
@@ -74,27 +73,31 @@ test("RP04 every action is pinned to a full commit SHA with a version comment", 
 
 test("RP05 permissions are minimal and elevated scopes exist only where needed", () => {
 	assert.deepEqual(workflow.permissions, { contents: "read" });
-	for (const name of ["binaries", "smoke-binaries", "npm-package", "image"]) assert.deepEqual(jobs[name].permissions, { contents: "read" }, name);
+	for (const name of ["binaries", "smoke-binaries", "image"]) assert.deepEqual(jobs[name].permissions, { contents: "read" }, name);
 	assert.deepEqual(jobs.validate.permissions, { contents: "read", checks: "read" });
 	assert.deepEqual(jobs["publish-binaries"].permissions, { contents: "write", "id-token": "write", attestations: "write" });
-	assert.deepEqual(jobs["publish-npm"].permissions, { contents: "read", "id-token": "write" });
 	assert.deepEqual(jobs["publish-image"].permissions, { contents: "read", packages: "write", "id-token": "write", attestations: "write" });
 	assert.equal([...source.matchAll(/packages: write/g)].length, 1);
 	assert.equal([...source.matchAll(/contents: write/g)].length, 1);
-	assert.equal([...source.matchAll(/id-token: write/g)].length, 3);
+	assert.equal([...source.matchAll(/id-token: write/g)].length, 2);
 	assert.equal([...source.matchAll(/attestations: write/g)].length, 2);
 	for (const job of Object.values(jobs)) for (const step of job.steps) if (step.uses?.startsWith("actions/checkout@")) assert.equal(step.with?.["persist-credentials"], false);
 });
 
-test("RP06 npm publishing uses OIDC trusted publishing with provenance, a dist-tag and no stored token", () => {
-	assert.doesNotMatch(source, /secrets\.|NPM_TOKEN|NODE_AUTH_TOKEN|_authToken/);
-	const publish = jobs["publish-npm"];
-	assert.match(runs(publish), /npm publish "\$tarball" --tag "\$NPM_TAG" --access public --provenance/);
-	assert.match(runs(publish), /npm install --global npm@11\.\d+\.\d+\b/);
-	assert.equal(publish.env.NPM_TAG, "${{ needs.validate.outputs.npm_tag }}");
-	assert.equal(source.match(/npm publish/g).length, 1);
-	assert.match(runs(jobs["npm-package"]), /npm pack --ignore-scripts/);
-	assert.doesNotMatch(source, /npm publish[^\n]*--tag latest/);
+test("RP06 nothing is published to npm or any package registry, and no registry token or secret exists", () => {
+	for (const file of readdirSync(".github/workflows")) {
+		const text = readFileSync(`.github/workflows/${file}`, "utf8");
+		assert.doesNotMatch(text, /npm publish|yarn publish|bun publish|pnpm publish/, file);
+		assert.doesNotMatch(text, /NODE_AUTH_TOKEN|NPM_TOKEN|_authToken|registry-url|registry\.npmjs\.org|npm\.pkg\.github\.com/, file);
+		assert.doesNotMatch(text, /secrets\.(?!GITHUB_TOKEN)/, `${file} must not use repository secrets`);
+	}
+	assert.doesNotMatch(source, /secrets\./);
+	assert.doesNotMatch(source, /npm_tag|dist-tag|npm pack|bunx|npx/);
+	assert.ok(!pkg.publishConfig && !pkg.bin && !pkg.files, "no package metadata exists only for publishing");
+	assert.equal(pkg.scripts.publish, undefined);
+	assert.ok(!pkg.scripts.prepublishOnly && !pkg.scripts.postinstall && !pkg.scripts.install && !pkg.scripts.preinstall);
+	assert.ok(!jobs["npm-package"] && !jobs["publish-npm"]);
+	assert.doesNotMatch(readFileSync("scripts/release/resolve-release.sh", "utf8"), /npm_tag/);
 });
 
 test("RP07 the image is multi-architecture with SBOM, provenance, attestation and OCI labels, and never an unconditional latest", () => {
@@ -139,22 +142,17 @@ test("RP08 the binaries cover every platform, are checksummed, attested and neve
 	assert.ok(runs(publish).indexOf("! -name SHA256SUMS") < runs(publish).indexOf("dist/SHA256SUMS"), "the checksums are uploaded last");
 });
 
-test("RP09 the package is publishable, carries a bin with a shebang and ships only an allowlist, with the version set at publish time", () => {
+test("RP09 the package stays private, is never published and has its version set at release time only", () => {
 	assert.equal(pkg.name, "@payloadbay/runner");
-	assert.notEqual(pkg.private, true, "a private package cannot be published");
+	assert.equal(pkg.private, true, "the package is never published, so it stays private");
 	assert.equal(pkg.version, undefined, "the version is stamped from the release tag and never committed");
-	assert.deepEqual(pkg.bin, { "payloadbay-runner": "src/cli.mjs" });
-	assert.match(readFileSync("src/cli.mjs", "utf8"), /^#!\/usr\/bin\/env node\n/);
-	assert.ok(statSync("src/cli.mjs").mode & 0o100, "the bin file is executable");
-	assert.deepEqual(pkg.files, ["src/", "LICENSE", "README.md"]);
-	assert.deepEqual(pkg.publishConfig, { access: "public", provenance: true });
 	assert.equal(pkg.engines.node, ">=22.23.5");
 	assert.equal(pkg.license, "AGPL-3.0-only");
 	assert.equal(pkg.dependencies, undefined, "the Runner has no runtime dependencies");
-	assert.ok(!pkg.scripts.prepublishOnly && !pkg.scripts.postinstall && !pkg.scripts.install && !pkg.scripts.preinstall, "no lifecycle script runs on a consumer's install");
-	assert.match(pkg.scripts.prepare, /\|\| true$/, "prepare must not fail where the development hook is not installed");
-	assert.match(source, /npm pkg set "version=\$\{RELEASE_TAG#v\}"/);
-	assert.match(runs(jobs["npm-package"]), /diff - package-dist\/contents\.txt/);
+	assert.equal(pkg.scripts.prepare, "husky");
+	assert.match(runs(jobs.binaries), /p\.version = process\.argv\[1\]/);
+	assert.match(runs(jobs.binaries), /"\$\{RELEASE_TAG#v\}"/);
+	assert.match(readFileSync("src/cli.mjs", "utf8"), /^#!\/usr\/bin\/env node\n/);
 });
 
 test("RP10 the image is a pinned non-root Node image that runs the CLI directly as PID 1 and exposes nothing", () => {
@@ -177,7 +175,6 @@ function resolve(tag, prerelease, existing = []) {
 		stderr: result.stderr,
 		version: text.match(/^version=(.*)$/m)?.[1] ?? "",
 		channel: text.match(/^channel=(.*)$/m)?.[1] ?? "",
-		npmTag: text.match(/^npm_tag=(.*)$/m)?.[1] ?? "",
 		suffixes: (text.match(/suffixes<<EOF_SUFFIXES\n([\s\S]*?)\nEOF_SUFFIXES/)?.[1] ?? "").split("\n").filter(Boolean),
 	};
 }
@@ -187,31 +184,27 @@ test("RP11 the first alpha is the exact version plus the alpha channel and never
 	assert.equal(first.status, 0);
 	assert.equal(first.version, "0.1.0-alpha.1");
 	assert.equal(first.channel, "alpha");
-	assert.equal(first.npmTag, "alpha");
 	assert.deepEqual(first.suffixes, ["0.1.0-alpha.1", "alpha"]);
 	assert.deepEqual(resolve("v1.0.0-beta.2", true).suffixes, ["1.0.0-beta.2", "beta"]);
 	assert.deepEqual(resolve("v1.0.0-rc.1", true).suffixes, ["1.0.0-rc.1", "rc"]);
 });
 
-test("RP12 a stable release moves minor, major and latest only when it is the newest in that line, and the npm dist-tag follows", () => {
+test("RP12 a stable release moves minor, major and latest only when it is the newest in that line", () => {
 	const stable = resolve("v1.2.3", false, ["v1.2.3", "v1.2.2", "v1.1.9", "v0.9.0"]);
 	assert.deepEqual(stable.suffixes, ["1.2.3", "1.2", "1", "latest"]);
-	assert.equal(stable.npmTag, "latest");
 	assert.deepEqual(resolve("v1.2.3", false, ["v1.2.3", "v1.2.4"]).suffixes, ["1.2.3"]);
-	assert.equal(resolve("v1.2.3", false, ["v1.2.3", "v1.2.4"]).npmTag, "release-1.2");
 	assert.deepEqual(resolve("v1.1.9", false, ["v1.1.9", "v1.2.0"]).suffixes, ["1.1.9", "1.1"]);
 	assert.deepEqual(resolve("v1.9.9", false, ["v1.9.9", "v2.0.0"]).suffixes, ["1.9.9", "1.9", "1"]);
 	assert.deepEqual(resolve("v2.0.0", false, ["v2.0.0", "v1.9.9", "v2.0.0-rc.1"]).suffixes, ["2.0.0", "2.0", "2", "latest"]);
 	assert.deepEqual(resolve("v1.0.0", false).suffixes, ["1.0.0", "1.0", "1", "latest"]);
 });
 
-test("RP13 an older prerelease does not take over its channel, and no prerelease ever gets latest, a floating tag or the latest dist-tag", () => {
+test("RP13 an older prerelease does not take over its channel, and no prerelease ever gets latest or a floating tag", () => {
 	assert.deepEqual(resolve("v0.1.0-alpha.1", true, ["v0.1.0-alpha.1", "v0.1.0-alpha.2"]).suffixes, ["0.1.0-alpha.1"]);
 	assert.deepEqual(resolve("v0.2.0-alpha.1", true, ["v0.1.0-alpha.9", "v0.2.0-alpha.1", "v1.0.0"]).suffixes, ["0.2.0-alpha.1", "alpha"]);
 	for (const tag of ["v0.1.0-alpha.1", "v1.0.0-beta.1", "v1.0.0-rc.3"]) {
 		const result = resolve(tag, true, [tag, "v0.0.1"]);
 		assert.ok(!result.suffixes.some((suffix) => suffix === "latest" || /^\d+(\.\d+)?$/.test(suffix)));
-		assert.notEqual(result.npmTag, "latest");
 	}
 });
 

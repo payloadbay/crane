@@ -12,23 +12,24 @@ target in a forwarding target group (Core pull request #49, merged). Neither is 
 a published Core release yet. Do not point this prototype at production or treat it
 as a general ngrok reverse proxy.
 
-Node 22.23.5 or newer is required to run from source or from npm (the standalone binary and the container image bring their own runtime). No runtime dependency or install token is
+Node 22.23.5 or newer is required to run from source (the standalone binary and the container image bring their own runtime). No runtime dependency or install token is
 required. Run `bun install` to install the development-only push hook;
 `bun run check` (Bun is needed for the release policy tests) runs the syntax checks and the tests with an 80% line and function
 coverage minimum, and matches the hook and CI.
 
 ## Install
 
-**Nothing is published yet.** The release workflow is in this repository, but no
-Runner release, package or image exists until a maintainer publishes the first
-release (`v0.1.0-alpha.1`). Until then, run the agent from a clone (see
-[Run from source](#run-from-source)). The three install options below describe what
-each release publishes. Releases are prereleases (`-alpha.N`, `-beta.N`, `-rc.N`)
-until `v1.0.0`: a prerelease never moves `latest`, so pin the exact version.
+**Nothing is published until the first release.** The release workflow is in this
+repository, but no Runner release or image exists until a maintainer publishes the
+first release (`v0.1.0-alpha.1`). Until then, run the agent from a clone (see
+[Run from source](#run-from-source)). The Runner is distributed in exactly two
+ways, described below: a standalone binary attached to each GitHub Release, and a
+container image. Releases are prereleases (`-alpha.N`, `-beta.N`, `-rc.N`) until
+`v1.0.0`: a prerelease never moves `latest`, so pin the exact version.
 
 Replace `0.1.0-alpha.1` below with the release you want.
 
-### Standalone binary (preferred)
+### Standalone binary
 
 No Node, Bun or package manager is needed. Each release attaches one binary per
 platform and a `SHA256SUMS` file, and both are covered by GitHub build provenance
@@ -58,19 +59,6 @@ verify them. Like the Node agent, a binary reads its configuration from the
 environment only and never from a `.env` or `bunfig.toml` file in the working
 directory.
 
-### npm package
-
-The package `@payloadbay/runner` needs Node 22.23.5 or newer, or Bun, and has no
-dependencies. It installs the `payloadbay-runner` command.
-
-```sh
-npx @payloadbay/runner@0.1.0-alpha.1      # or: bunx @payloadbay/runner@0.1.0-alpha.1
-npm install --global @payloadbay/runner@0.1.0-alpha.1
-```
-
-It is published from the release workflow with npm provenance (trusted
-publishing); no npm token is stored anywhere.
-
 ### Container image
 
 `ghcr.io/payloadbay/runner` is a multi-architecture (`linux/amd64`, `linux/arm64`)
@@ -86,8 +74,9 @@ docker run --rm \
   ghcr.io/payloadbay/runner:0.1.0-alpha.1
 ```
 
-Pass the token through the environment (or your orchestrator's secret store), never
-as an argument or in an image. A receiver on the host is reachable as
+Configuration is environment only (see [Run](#run)). Pass the token through the
+`PAYLOADBAY_RUNNER_TOKEN` environment variable (or your orchestrator's secret store), never
+as an argument or baked into an image. A receiver on the host is reachable as
 `host.docker.internal` (add `--add-host=host.docker.internal:host-gateway` on
 Linux) or through a shared network.
 
@@ -221,11 +210,13 @@ them apart and needs no configuration for either.
 A maintainer publishes a GitHub Release for a tag `vMAJOR.MINOR.PATCH`, with an
 optional `-alpha.N`, `-beta.N` or `-rc.N` suffix (the first is `v0.1.0-alpha.1`),
 and marks suffixed versions as prereleases. `.github/workflows/release.yml` then
-validates the tag and the commit, and three jobs wait in the protected `release`
-environment for a reviewer: the binaries and checksums are attached to the release,
-the package is published to npm, and the image is pushed to GHCR. The version is
-taken from the tag at publish time and is never committed. Pull requests and
-manual runs build and smoke-test everything without publishing. To try the
+validates the tag and the commit, and two jobs wait in the protected `release`
+environment for a reviewer: the binaries and checksums are attached to the release
+(with build provenance attestations), and the multi-architecture image is pushed to
+GHCR (with an SBOM and provenance). Nothing else is published: there is no package
+on any registry. The version is taken from the tag at release time and is never
+committed. Pull requests and manual runs build and smoke-test both without
+publishing. To try the
 artifacts locally, `scripts/release/build-binaries.sh dist` builds the binaries
 (Bun 1.3.14) and `node scripts/release/smoke.mjs -- <command>` runs a command
 against the local Core stand-in.
