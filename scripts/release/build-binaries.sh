@@ -5,6 +5,7 @@
 #
 # Targets are Bun compile targets without the "bun-" prefix. Without arguments every released platform is built:
 # Linux x64 and arm64 (glibc and musl), macOS arm64 and x64, Windows x64. All of them cross-compile from Linux.
+# It also copies scripts/install.sh and scripts/install.ps1 into the output directory and lists them in SHA256SUMS.
 # Run from the repository root, after the version has been stamped into package.json (`npm pkg set version=...`).
 #
 # The compiled binary does not read a .env file or bunfig.toml from the working directory: the Runner is configured by
@@ -26,4 +27,8 @@ for target in "${targets[@]}"; do
     --target="bun-${target}" --outfile "${out}/payloadbay-runner-${target}${suffix}" src/cli.mjs
 done
 
-(cd "$out" && sha256sum payloadbay-runner-* > SHA256SUMS)
+# The install scripts ship with the release (version-matched, covered by SHA256SUMS and the attestation) so users never
+# have to fetch them from a branch.
+cp scripts/install.sh scripts/install.ps1 "$out/"
+
+(cd "$out" && sha256sum payloadbay-runner-* install.sh install.ps1 > SHA256SUMS)

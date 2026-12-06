@@ -123,7 +123,8 @@ test("RP08 the binaries cover every platform, are checksummed, attested and neve
 	for (const target of ["linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl", "darwin-arm64", "darwin-x64", "windows-x64"]) assert.match(script, new RegExp(`\\b${target}\\b`));
 	assert.match(script, /--no-compile-autoload-dotenv/);
 	assert.match(script, /--no-compile-autoload-bunfig/);
-	assert.match(script, /sha256sum payloadbay-runner-\* > SHA256SUMS/);
+	assert.match(script, /sha256sum payloadbay-runner-\* install\.sh install\.ps1 > SHA256SUMS/);
+	assert.match(script, /cp scripts\/install\.sh scripts\/install\.ps1 "\$out\/"/);
 	assert.ok(statSync("scripts/release/build-binaries.sh").mode & 0o100, "the build script is executable");
 	assert.match(runs(jobs.binaries), /build-binaries\.sh dist/);
 	assert.ok(jobs.binaries.steps.some((step) => step.uses?.startsWith("oven-sh/setup-bun@") && step.with?.["bun-version"] === pkg.packageManager.replace("bun@", "")));
@@ -134,6 +135,9 @@ test("RP08 the binaries cover every platform, are checksummed, attested and neve
 	const publish = jobs["publish-binaries"];
 	assert.ok(publish.steps.some((step) => step.uses?.startsWith("actions/attest-build-provenance@") && step.with?.["subject-path"] === "dist/*"));
 	assert.match(runs(publish), /sha256sum -c SHA256SUMS/);
+	assert.match(runs(publish), /for script in install\.sh install\.ps1/, "the install scripts must be in dist, listed in SHA256SUMS, and so attested and uploaded with the binaries");
+	assert.ok(workflow.on.pull_request.paths.includes("scripts/install.*"));
+	for (const file of ["scripts/install.sh", "scripts/install.ps1"]) assert.ok(readFileSync(file, "utf8").length > 0, file);
 	assert.match(runs(publish), /already has its binaries/);
 	assert.doesNotMatch(runs(publish), /--clobber/);
 	assert.ok(runs(publish).indexOf("! -name SHA256SUMS") < runs(publish).indexOf("dist/SHA256SUMS"), "the checksums are uploaded last");
