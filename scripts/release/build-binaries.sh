@@ -5,7 +5,7 @@
 #
 # Targets are Bun compile targets without the "bun-" prefix. Without arguments every released platform is built:
 # Linux x64 and arm64 (glibc and musl), macOS arm64 and x64, Windows x64. All of them cross-compile from Linux.
-# Run from the repository root, after the version has been stamped into package.json (see the Stamp steps in release.yml).
+# Run from the repository root, after the version has been stamped into package.json (`npm pkg set version=...`).
 #
 # The compiled binary does not read a .env file or bunfig.toml from the working directory: the Runner is configured by
 # its environment only, and a stray file next to the operator's shell must not change that.
