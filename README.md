@@ -52,11 +52,109 @@ chmod +x "$FILE" && sudo mv "$FILE" /usr/local/bin/payloadbay-runner
 payloadbay-runner --version
 ```
 
-There is deliberately no `curl | sh` installer: download, verify, then run. The
+There is deliberately no `curl | sh` installer: download, verify, then run (or use
+the verifying [install script](#install-in-a-container-or-on-a-host) below, which
+does those steps for you). The
 binaries are not code signed, so the checksum and the attestation are the way to
 verify them. Like the Node agent, a binary reads its configuration from the
 environment only and never from a `.env` or `bunfig.toml` file in the working
 directory.
+
+### Install in a container or on a host
+
+`scripts/install.sh` is a POSIX `sh` script that installs the standalone binary on
+Linux (glibc or musl, x64 or arm64) and macOS (Apple silicon or Intel) with no npm.
+It needs only `curl` or `wget`, and `sha256sum`, `shasum` or `openssl`, so it works
+in Alpine, `debian-slim` and busybox images. Every release attaches the
+version-matched `install.sh` (listed in `SHA256SUMS` and covered by the build
+provenance attestation), so take the script from the release you are installing,
+never from a branch.
+
+The script verifies what it downloads: it fetches the binary and `SHA256SUMS` from
+the GitHub Release over HTTPS, checks the checksum **before** installing (a mismatch
+or a missing entry aborts and deletes the download), installs atomically with mode
+`0755`, and runs nothing it downloaded except `payloadbay-runner --version` at the
+end. It never uses `sudo` (a directory that is not writable is an error), never
+modifies `PATH`, and takes no token.
+
+The recommended pattern is to download the script, read it, then run it with a
+pinned version:
+
+```sh
+VERSION=v0.1.0-alpha.1
+curl --proto '=https' --tlsv1.2 -fsSLo install.sh \
+  "https://github.com/payloadbay/runner/releases/download/$VERSION/install.sh"
+less install.sh                      # read it
+sh install.sh --version "$VERSION" --dry-run
+sh install.sh --version "$VERSION" --dir "$HOME/.local/bin"
+```
+
+| Option                 | Meaning                                                                                  |
+| ---------------------- | ---------------------------------------------------------------------------------------- |
+| `--version <tag>`      | Required: a release tag such as `v0.1.0-alpha.1`, or `latest` for the newest **stable** release. Prereleases are never picked implicitly. |
+| `--dir <directory>`    | Install directory, default `/usr/local/bin`. It must exist and be writable.              |
+| `--repo <owner/name>`  | Release repository, default `payloadbay/runner`.                                         |
+| `--dry-run`            | Print the platform, URLs and target, and download and install nothing.                   |
+| `--verify-attestation` | Also run `gh attestation verify` (needs the GitHub CLI); the install fails if it does not verify. |
+
+In a Dockerfile, pin the version and run the Runner as a non-root user. Installing
+into `/usr/local/bin` needs root, so do it in a build step before `USER`:
+
+```dockerfile
+FROM debian:bookworm-slim
+ARG RUNNER_VERSION=v0.1.0-alpha.1
+# Optional: pin the script itself too (its checksum is in the release's SHA256SUMS).
+ARG INSTALL_SH_SHA256=
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && curl --proto '=https' --tlsv1.2 -fsSLo /tmp/install.sh \
+      "https://github.com/payloadbay/runner/releases/download/${RUNNER_VERSION}/install.sh" \
+ && if [ -n "$INSTALL_SH_SHA256" ]; then echo "$INSTALL_SH_SHA256  /tmp/install.sh" | sha256sum -c -; fi \
+ && sh /tmp/install.sh --version "$RUNNER_VERSION" --dir /usr/local/bin \
+ && rm /tmp/install.sh
+RUN useradd --system --no-create-home runner
+USER runner
+ENTRYPOINT ["payloadbay-runner"]
+```
+
+On Alpine, use `apk add --no-cache curl libstdc++ libgcc` (the script picks the musl
+binary itself; that binary needs `libstdc++` and `libgcc` at run time, which the
+`node:*-alpine` images already include but a plain `alpine` image does not).
+Configuration is environment only, as for every other install method.
+
+The script reads `PAYLOADBAY_INSTALL_BASE_URL` and `PAYLOADBAY_INSTALL_API_URL`
+only for its own tests. They are honoured solely for `http://127.0.0.1:<port>` and
+any other value is rejected, so they cannot point a download at another host; do not
+use them.
+
+The `ghcr.io/payloadbay/runner` image is not a source for a binary: it is Node
+running `src/cli.mjs`, not a standalone executable, so do not `COPY --from` it.
+
+### Install on Windows
+
+`scripts/install.ps1` does the same for Windows x64, in Windows PowerShell 5.1 or
+PowerShell 7+, with no administrator rights. It downloads
+`payloadbay-runner-windows-x64.exe` and `SHA256SUMS` from the release over HTTPS,
+verifies the checksum with `Get-FileHash` before installing, installs
+`payloadbay-runner.exe` into `$env:LOCALAPPDATA\payloadbay-runner` (change it with
+`-Dir`), runs only `--version` from the download, and prints, but never runs, the
+command that adds the directory to `PATH`. Options: `-Version` (required, a tag or
+`latest` for the newest stable release), `-Dir`, `-Repo`, `-DryRun` and
+`-VerifyAttestation`. Download it from the release, read it, then run it pinned:
+
+```powershell
+$Version = 'v0.1.0-alpha.1'
+Invoke-WebRequest -UseBasicParsing -OutFile install.ps1 `
+  "https://github.com/payloadbay/runner/releases/download/$Version/install.ps1"
+Get-Content install.ps1                       # read it
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Version -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Version
+```
+
+The PowerShell script is exercised in CI with PowerShell on Linux against a local
+fake release server; it has not been run on Windows itself yet, so treat the
+Windows install as unverified until the first release is tried there.
 
 ### npm package
 
@@ -237,7 +335,8 @@ against the local Core stand-in.
 - `src/loop.mjs` is the polling loop with backoff and graceful stop (`runLoop`).
 - `src/cli.mjs` is the entry point and signal handling.
 - `deploy/Dockerfile` is the container image; `scripts/release/` builds and smoke-tests
-  the release artifacts and resolves the tag.
+  the release artifacts and resolves the tag; `scripts/install.sh` and
+  `scripts/install.ps1` are the checksum-verifying installers attached to each release.
 - `tests/` use real local HTTP servers for Core and the receiver. `tests/support.mjs`
   is a local stand-in for the Core Runner transport; `tests/protocol.test.mjs` covers
   the contract, lease expiry, authentication failures, `5xx` backoff, dropped

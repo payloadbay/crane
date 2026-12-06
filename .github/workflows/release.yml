@@ -12,6 +12,7 @@ on:
       - package.json
       - deploy/**
       - scripts/release/**
+      - scripts/install.*
       - .github/workflows/release.yml
   release:
     types: [published]
@@ -279,7 +280,15 @@ jobs:
           name: binaries
           path: dist
       - name: Verify the checksums
-        run: cd dist && sha256sum -c SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+          # The install scripts are release assets too, listed in SHA256SUMS and covered by the attestation below.
+          for script in install.sh install.ps1; do
+            test -f "$script"
+            grep -q " $script\$" SHA256SUMS
+          done
       - name: Refuse to replace published assets
         env:
           GH_TOKEN: ${{ github.token }}
