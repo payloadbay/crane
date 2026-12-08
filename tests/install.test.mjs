@@ -289,7 +289,7 @@ test("IN12 --verify-attestation runs gh attestation verify before installing and
 	const bad = await install(["--version", tag, "--verify-attestation"], { routes, platform: { gh: { log: failLog, status: 1 } } });
 	try {
 		assert.equal(ok.status, 0, ok.stderr);
-		assert.match(readFileSync(log, "utf8"), /^attestation verify .*crane-linux-x64 --repo payloadbay\/runner$/m);
+		assert.match(readFileSync(log, "utf8"), /^attestation verify .*crane-linux-x64 --repo payloadbay\/crane$/m);
 		assert.equal(bad.status, 1);
 		assert.match(bad.stderr, /attestation verification failed/);
 		assert.equal(existsSync(bad.installed), false);
