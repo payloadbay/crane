@@ -23,11 +23,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: payloadbay-runner-release-${{ github.ref }}
+  group: crane-release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/payloadbay/runner
+  IMAGE: ghcr.io/payloadbay/crane
   # The version stamped into package.json for every artifact of this run. It is never committed: a release uses the tag,
   # anything else uses a placeholder that cannot be published.
   RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || 'v0.0.0-ci' }}
@@ -120,11 +120,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-x64, os: ubuntu-24.04, file: payloadbay-runner-linux-x64 }
-          - { target: linux-arm64, os: ubuntu-24.04-arm, file: payloadbay-runner-linux-arm64 }
-          - { target: darwin-arm64, os: macos-15, file: payloadbay-runner-darwin-arm64 }
-          - { target: darwin-x64, os: macos-15-intel, file: payloadbay-runner-darwin-x64 }
-          - { target: windows-x64, os: windows-2025, file: payloadbay-runner-windows-x64.exe }
+          - { target: linux-x64, os: ubuntu-24.04, file: crane-linux-x64 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm, file: crane-linux-arm64 }
+          - { target: darwin-arm64, os: macos-15, file: crane-darwin-arm64 }
+          - { target: darwin-x64, os: macos-15-intel, file: crane-darwin-x64 }
+          - { target: windows-x64, os: windows-2025, file: crane-windows-x64.exe }
     defaults:
       run:
         shell: bash
@@ -153,11 +153,11 @@ jobs:
         if: matrix.target == 'linux-x64'
         run: |
           set -euo pipefail
-          chmod +x dist/payloadbay-runner-linux-x64-musl
+          chmod +x dist/crane-linux-x64-musl
           node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- \
-            docker run --rm --network host -v "$PWD/dist/payloadbay-runner-linux-x64-musl:/runner:ro" \
-            -e PAYLOADBAY_URL -e PAYLOADBAY_RUNNER_TARGET -e PAYLOADBAY_RUNNER_TOKEN -e PAYLOADBAY_RUNNER_POLL_INTERVAL_MS -e PAYLOADBAY_RUNNER_GRACE_MS \
-            node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 /runner
+            docker run --rm --network host -v "$PWD/dist/crane-linux-x64-musl:/crane:ro" \
+            -e PAYLOADBAY_URL -e PAYLOADBAY_CRANE_TARGET -e PAYLOADBAY_CRANE_TOKEN -e PAYLOADBAY_CRANE_POLL_INTERVAL_MS -e PAYLOADBAY_CRANE_GRACE_MS \
+            node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 /crane
 
   npm-package:
     name: Pack and smoke-test the npm package
@@ -193,13 +193,13 @@ jobs:
           install_dir="$RUNNER_TEMP/npm-install"
           mkdir "$install_dir"
           (cd "$install_dir" && npm init -y > /dev/null && npm install --ignore-scripts "$tarball")
-          node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- "$install_dir/node_modules/.bin/payloadbay-runner"
+          node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- "$install_dir/node_modules/.bin/crane"
       - name: Run the tarball with bunx
         run: |
           set -euo pipefail
           tarball="$PWD/$(ls package-dist/*.tgz)"
           cd "$RUNNER_TEMP"
-          test "$(bunx --package "$tarball" payloadbay-runner --version)" = "${RELEASE_TAG#v}"
+          test "$(bunx --package "$tarball" crane --version)" = "${RELEASE_TAG#v}"
           cd "$GITHUB_WORKSPACE"
           node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- bun src/cli.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -235,23 +235,23 @@ jobs:
           platforms: linux/amd64
           load: true
           push: false
-          tags: payloadbay-runner:ci
-          cache-from: type=gha,scope=runner-amd64
-          cache-to: type=gha,scope=runner-amd64,mode=max
+          tags: crane:ci
+          cache-from: type=gha,scope=crane-amd64
+          cache-to: type=gha,scope=crane-amd64,mode=max
       - name: Verify the non-root runtime identity and the entrypoint
         run: |
           set -euo pipefail
-          user=$(docker image inspect --format '{{.Config.User}}' payloadbay-runner:ci)
+          user=$(docker image inspect --format '{{.Config.User}}' crane:ci)
           if [[ "$user" != 'node' ]]; then echo 'The runtime must use the non-root node identity.' >&2; exit 1; fi
-          entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' payloadbay-runner:ci)
-          if [[ "$entrypoint" != '["node","/opt/payloadbay-runner/src/cli.mjs"]' ]]; then echo "Unexpected entrypoint: $entrypoint" >&2; exit 1; fi
+          entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' crane:ci)
+          if [[ "$entrypoint" != '["node","/opt/crane/src/cli.mjs"]' ]]; then echo "Unexpected entrypoint: $entrypoint" >&2; exit 1; fi
       - name: Run the image against the local Core stand-in and stop it with SIGTERM
         run: |
           set -euo pipefail
           node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- \
             docker run --rm --network host \
-            -e PAYLOADBAY_URL -e PAYLOADBAY_RUNNER_TARGET -e PAYLOADBAY_RUNNER_TOKEN -e PAYLOADBAY_RUNNER_POLL_INTERVAL_MS -e PAYLOADBAY_RUNNER_GRACE_MS \
-            payloadbay-runner:ci
+            -e PAYLOADBAY_URL -e PAYLOADBAY_CRANE_TARGET -e PAYLOADBAY_CRANE_TOKEN -e PAYLOADBAY_CRANE_POLL_INTERVAL_MS -e PAYLOADBAY_CRANE_GRACE_MS \
+            crane:ci
       - name: Build the multi-architecture image without pushing
         if: github.event_name != 'pull_request'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -260,8 +260,8 @@ jobs:
           file: deploy/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: false
-          cache-from: type=gha,scope=runner-multiarch
-          cache-to: type=gha,scope=runner-multiarch,mode=max
+          cache-from: type=gha,scope=crane-multiarch
+          cache-to: type=gha,scope=crane-multiarch,mode=max
 
   publish-binaries:
     name: Attach the binaries to the release (protected)
@@ -407,7 +407,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.validate.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=AGPL-3.0-only
-            org.opencontainers.image.title=Payload Bay Runner
+            org.opencontainers.image.title=Payload Bay Crane
       - name: Attest build provenance for the image digest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

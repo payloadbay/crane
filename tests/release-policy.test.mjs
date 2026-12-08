@@ -109,7 +109,7 @@ test("RP07 the image is multi-architecture with SBOM, provenance, attestation an
 	assert.match(push.with.labels, /licenses=AGPL-3\.0-only/);
 	assert.match(push.with.labels, /version=\$\{\{ needs\.validate\.outputs\.version \}\}/);
 	assert.equal(publish.steps.filter((step) => step.uses?.startsWith("actions/attest-build-provenance@") && step.with?.["push-to-registry"] === true).length, 1);
-	assert.match(source, /IMAGE: ghcr\.io\/payloadbay\/runner\n/);
+	assert.match(source, /IMAGE: ghcr\.io\/payloadbay\/crane\n/);
 	assert.doesNotMatch(source, /latest/, "latest is decided only by resolve-release.sh");
 	assert.match(runs(publish), /imagetools inspect .* already exists/s);
 	const build = jobs.image;
@@ -123,7 +123,7 @@ test("RP08 the binaries cover every platform, are checksummed, attested and neve
 	for (const target of ["linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl", "darwin-arm64", "darwin-x64", "windows-x64"]) assert.match(script, new RegExp(`\\b${target}\\b`));
 	assert.match(script, /--no-compile-autoload-dotenv/);
 	assert.match(script, /--no-compile-autoload-bunfig/);
-	assert.match(script, /sha256sum payloadbay-runner-\* install\.sh install\.ps1 > SHA256SUMS/);
+	assert.match(script, /sha256sum crane-\* install\.sh install\.ps1 > SHA256SUMS/);
 	assert.match(script, /cp scripts\/install\.sh scripts\/install\.ps1 "\$out\/"/);
 	assert.ok(statSync("scripts/release/build-binaries.sh").mode & 0o100, "the build script is executable");
 	assert.match(runs(jobs.binaries), /build-binaries\.sh dist/);
@@ -144,17 +144,17 @@ test("RP08 the binaries cover every platform, are checksummed, attested and neve
 });
 
 test("RP09 the package is publishable, carries a bin with a shebang and ships only an allowlist, with the version set at publish time", () => {
-	assert.equal(pkg.name, "@payloadbay/runner");
+	assert.equal(pkg.name, "@payloadbay/crane");
 	assert.notEqual(pkg.private, true, "a private package cannot be published");
 	assert.equal(pkg.version, undefined, "the version is stamped from the release tag and never committed");
-	assert.deepEqual(pkg.bin, { "payloadbay-runner": "src/cli.mjs" });
+	assert.deepEqual(pkg.bin, { "crane": "src/cli.mjs" });
 	assert.match(readFileSync("src/cli.mjs", "utf8"), /^#!\/usr\/bin\/env node\n/);
 	assert.ok(statSync("src/cli.mjs").mode & 0o100, "the bin file is executable");
 	assert.deepEqual(pkg.files, ["src/", "LICENSE", "README.md"]);
 	assert.deepEqual(pkg.publishConfig, { access: "public", provenance: true });
 	assert.equal(pkg.engines.node, ">=22.23.5");
 	assert.equal(pkg.license, "AGPL-3.0-only");
-	assert.equal(pkg.dependencies, undefined, "the Runner has no runtime dependencies");
+	assert.equal(pkg.dependencies, undefined, "the Crane has no runtime dependencies");
 	assert.ok(!pkg.scripts.prepublishOnly && !pkg.scripts.postinstall && !pkg.scripts.install && !pkg.scripts.preinstall, "no lifecycle script runs on a consumer's install");
 	assert.match(pkg.scripts.prepare, /\|\| true$/, "prepare must not fail where the development hook is not installed");
 	assert.match(source, /npm pkg set "version=\$\{RELEASE_TAG#v\}"/);
@@ -165,7 +165,7 @@ test("RP10 the image is a pinned non-root Node image that runs the CLI directly 
 	const dockerfile = readFileSync("deploy/Dockerfile", "utf8");
 	assert.match(dockerfile, /^FROM node:22\.23\.5-alpine@sha256:[0-9a-f]{64}$/m);
 	assert.match(dockerfile, /^USER node$/m);
-	assert.match(dockerfile, /^ENTRYPOINT \["node", "\/opt\/payloadbay-runner\/src\/cli\.mjs"\]$/m);
+	assert.match(dockerfile, /^ENTRYPOINT \["node", "\/opt\/crane\/src\/cli\.mjs"\]$/m);
 	assert.doesNotMatch(dockerfile, /^(EXPOSE|CMD|RUN|ADD)\b/m);
 	assert.doesNotMatch(dockerfile, /latest/);
 	assert.match(readFileSync("deploy/Dockerfile.dockerignore", "utf8"), /^\*$/m);

@@ -46,7 +46,7 @@ body:
         - Provider integration
         - Routing or delivery
         - Retries, replay, or recovery
-        - Runner connectivity or delivery
+        - Crane connectivity or delivery
         - Dashboard or user interface
         - API or SDK
         - Storage or database

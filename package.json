@@ -1,23 +1,23 @@
 {
-	"name": "@payloadbay/runner",
-	"description": "Outbound-only Payload Bay Runner: claims webhook deliveries from Payload Bay and forwards them to a private local receiver.",
+	"name": "@payloadbay/crane",
+	"description": "Outbound-only Payload Bay Crane: claims webhook deliveries from Payload Bay and forwards them to a private local receiver.",
 	"type": "module",
 	"license": "AGPL-3.0-only",
-	"homepage": "https://github.com/payloadbay/runner#readme",
+	"homepage": "https://github.com/payloadbay/crane#readme",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/payloadbay/runner.git"
+		"url": "git+https://github.com/payloadbay/crane.git"
 	},
 	"bugs": {
-		"url": "https://github.com/payloadbay/runner/issues"
+		"url": "https://github.com/payloadbay/crane/issues"
 	},
 	"keywords": [
 		"payloadbay",
 		"webhook",
-		"runner"
+		"crane"
 	],
 	"bin": {
-		"payloadbay-runner": "src/cli.mjs"
+		"crane": "src/cli.mjs"
 	},
 	"files": [
 		"src/",

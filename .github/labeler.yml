@@ -165,7 +165,7 @@ labels:
 
   - label: area:runner
     type: pull_request
-    body: '(?m)^- \[[xX]\] Runner$'
+    body: '(?m)^- \[[xX]\] Crane$'
 
   - label: area:sdk
     type: pull_request
@@ -243,7 +243,7 @@ labels:
   - label: area:runner
     type: issue
     title: '^\[Planned\]:'
-    body: '(?m)^### Affected areas\r?\n\r?\n(?:[^,\r\n]+,\s*)*Runner(?:,\s*[^,\r\n]+)*\r?$'
+    body: '(?m)^### Affected areas\r?\n\r?\n(?:[^,\r\n]+,\s*)*Crane(?:,\s*[^,\r\n]+)*\r?$'
   - label: area:sdk
     type: issue
     title: '^\[Planned\]:'
@@ -292,7 +292,7 @@ labels:
 
   - label: area:runner
     type: issue
-    body: '(?m)^Runner connectivity or delivery\r?$'
+    body: '(?m)^Crane connectivity or delivery\r?$'
 
   - label: area:ui-ux
     type: issue

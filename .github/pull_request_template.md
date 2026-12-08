@@ -54,7 +54,7 @@ These selections may be synchronized to the corresponding `area:*` labels.
 - [ ] Integrations
 - [ ] Observability
 - [ ] Reliability
-- [ ] Runner
+- [ ] Crane
 - [ ] SDK
 - [ ] Security
 - [ ] Storage

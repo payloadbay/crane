@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-Install the standalone Payload Bay Runner for Windows from a GitHub Release, verifying its checksum first.
+Install the standalone Payload Bay Crane for Windows from a GitHub Release, verifying its checksum first.
 
 .DESCRIPTION
-Downloads payloadbay-runner-windows-x64.exe and SHA256SUMS from
+Downloads crane-windows-x64.exe and SHA256SUMS from
 https://github.com/<Repo>/releases/download/<tag>/ over HTTPS (TLS 1.2), checks the binary against SHA256SUMS BEFORE
 installing (a mismatch or a missing entry aborts and deletes everything), then installs it atomically as
-payloadbay-runner.exe. It needs no administrator rights, does not change PATH (it prints the command to do so) and
+crane.exe. It needs no administrator rights, does not change PATH (it prints the command to do so) and
 never runs a downloaded file except the installed binary, once, with --version.
 
 Works in Windows PowerShell 5.1 and PowerShell 7+.
@@ -16,10 +16,14 @@ Required. A release tag such as v0.1.0-alpha.1, or 'latest' for the newest STABL
 picked implicitly: name them.
 
 .PARAMETER Dir
-Install directory. Default: $env:LOCALAPPDATA\payloadbay-runner (created when missing).
+Install directory. Default: $env:LOCALAPPDATA\crane (created when missing).
+
+.PARAMETER Name
+The installed file name without .exe. Default: crane. Use another one, such as payloadbay-crane, when a different
+crane is already on PATH (Google's container registry tool has the same name).
 
 .PARAMETER Repo
-The GitHub repository to download from. Default: payloadbay/runner.
+The GitHub repository to download from. Default: payloadbay/crane.
 
 .PARAMETER DryRun
 Print what would be downloaded and installed, then stop.
@@ -35,7 +39,8 @@ http://127.0.0.1:<port>[/path]; any other value is rejected. A warning is printe
 param(
     [string]$Version,
     [string]$Dir,
-    [string]$Repo = 'payloadbay/runner',
+    [string]$Name = 'crane',
+    [string]$Repo = 'payloadbay/crane',
     [switch]$DryRun,
     [switch]$VerifyAttestation
 )
@@ -46,8 +51,9 @@ $ErrorActionPreference = 'Stop'
 $TagRegex = '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$'
 $StableTagRegex = '^v[0-9]+\.[0-9]+\.[0-9]+$'
 $RepoRegex = '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+$NameRegex = '^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$'
 $LocalUrlRegex = '^http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9._/-]*)?$'
-$Asset = 'payloadbay-runner-windows-x64.exe'
+$Asset = 'crane-windows-x64.exe'
 
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("install.ps1: error: $Message")
@@ -66,12 +72,15 @@ if (-not $Version) {
 if (-not (Test-Match $RepoRegex $Repo) -or $Repo.Split('/')[0] -match '^\.+$' -or $Repo.Split('/')[1] -match '^\.+$') {
     Fail "-Repo must look like owner/name (got: $Repo)"
 }
+if (-not (Test-Match $NameRegex $Name)) {
+    Fail "-Name must be a plain file name of letters, digits, dots, dashes or underscores (got: $Name)"
+}
 if ($Version -ne 'latest' -and -not (Test-Match $TagRegex $Version)) {
     Fail "the version must look like v1.2.3 or v1.2.3-alpha.1, or be 'latest' (got: $Version)"
 }
 if (-not $Dir) {
     if (-not $env:LOCALAPPDATA) { Fail 'LOCALAPPDATA is not set; pass -Dir' }
-    $Dir = Join-Path $env:LOCALAPPDATA 'payloadbay-runner'
+    $Dir = Join-Path $env:LOCALAPPDATA 'crane'
 }
 
 $overrideBase = [Environment]::GetEnvironmentVariable('PAYLOADBAY_INSTALL_BASE_URL')
@@ -119,7 +128,7 @@ try {
         $tag = $Version
     }
 
-    $target = Join-Path $Dir 'payloadbay-runner.exe'
+    $target = Join-Path $Dir ($Name + '.exe')
     $assetUrl = "$baseUrl/$tag/$Asset"
     $sumsUrl = "$baseUrl/$tag/SHA256SUMS"
 
@@ -138,7 +147,7 @@ try {
     }
     if (Test-Path -LiteralPath $target -PathType Container) { Fail "$target is a directory; refusing to replace it" }
 
-    Write-Output "Installing payloadbay-runner $tag ($Asset)"
+    Write-Output "Installing $Name $tag ($Asset)"
     $sumsFile = Join-Path $tmp 'SHA256SUMS'
     $binFile = Join-Path $tmp $Asset
     try { Get-File $sumsUrl $sumsFile } catch { Fail "could not download ${sumsUrl}: $($_.Exception.Message)" }
@@ -164,7 +173,7 @@ try {
 
     if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
     # Atomic install: stage next to the target on the same volume, then rename over it.
-    $stage = Join-Path $Dir (".payloadbay-runner." + [Guid]::NewGuid().ToString('N') + '.tmp')
+    $stage = Join-Path $Dir ("." + $Name + "." + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
         Copy-Item -LiteralPath $binFile -Destination $stage
         Move-Item -LiteralPath $stage -Destination $target -Force
@@ -180,7 +189,7 @@ try {
     # The only thing this script ever runs from the download.
     $output = & $target --version 2>&1
     if ($LASTEXITCODE -ne 0) { Fail "$target was installed but '--version' failed" }
-    Write-Output "payloadbay-runner $output"
+    Write-Output "$Name $output"
 
     $onPath = @($env:PATH -split ';') -contains $Dir
     if (-not $onPath) {
