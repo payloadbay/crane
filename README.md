@@ -44,10 +44,10 @@ attestations.
 ```sh
 VERSION=0.1.0-alpha.1
 FILE=crane-linux-x64   # pick your platform from the table
-BASE=https://github.com/payloadbay/runner/releases/download/v$VERSION
+BASE=https://github.com/payloadbay/crane/releases/download/v$VERSION
 curl -fsSLO "$BASE/$FILE" -O "$BASE/SHA256SUMS"
 grep -F " $FILE" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
-gh attestation verify "$FILE" --repo payloadbay/runner   # optional, needs the GitHub CLI
+gh attestation verify "$FILE" --repo payloadbay/crane   # optional, needs the GitHub CLI
 chmod +x "$FILE" && sudo mv "$FILE" /usr/local/bin/crane
 crane --version
 ```
@@ -83,7 +83,7 @@ pinned version:
 ```sh
 VERSION=v0.1.0-alpha.1
 curl --proto '=https' --tlsv1.2 -fsSLo install.sh \
-  "https://github.com/payloadbay/runner/releases/download/$VERSION/install.sh"
+  "https://github.com/payloadbay/crane/releases/download/$VERSION/install.sh"
 less install.sh                      # read it
 sh install.sh --version "$VERSION" --dry-run
 sh install.sh --version "$VERSION" --dir "$HOME/.local/bin"
@@ -94,7 +94,7 @@ sh install.sh --version "$VERSION" --dir "$HOME/.local/bin"
 | `--version <tag>`      | Required: a release tag such as `v0.1.0-alpha.1`, or `latest` for the newest **stable** release. Prereleases are never picked implicitly. |
 | `--dir <directory>`    | Install directory, default `/usr/local/bin`. It must exist and be writable.              |
 | `--name <file name>`   | Installed file name, default `crane`. Pick another, such as `payloadbay-crane`, when a different `crane` is already on `PATH` (Google's container registry tool has the same name). |
-| `--repo <owner/name>`  | Release repository, default `payloadbay/runner`.                                         |
+| `--repo <owner/name>`  | Release repository, default `payloadbay/crane`.                                         |
 | `--dry-run`            | Print the platform, URLs and target, and download and install nothing.                   |
 | `--verify-attestation` | Also run `gh attestation verify` (needs the GitHub CLI); the install fails if it does not verify. |
 
@@ -110,7 +110,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
  && curl --proto '=https' --tlsv1.2 -fsSLo /tmp/install.sh \
-      "https://github.com/payloadbay/runner/releases/download/${CRANE_VERSION}/install.sh" \
+      "https://github.com/payloadbay/crane/releases/download/${CRANE_VERSION}/install.sh" \
  && if [ -n "$INSTALL_SH_SHA256" ]; then echo "$INSTALL_SH_SHA256  /tmp/install.sh" | sha256sum -c -; fi \
  && sh /tmp/install.sh --version "$CRANE_VERSION" --dir /usr/local/bin \
  && rm /tmp/install.sh
@@ -147,7 +147,7 @@ command that adds the directory to `PATH`. Options: `-Version` (required, a tag 
 ```powershell
 $Version = 'v0.1.0-alpha.1'
 Invoke-WebRequest -UseBasicParsing -OutFile install.ps1 `
-  "https://github.com/payloadbay/runner/releases/download/$Version/install.ps1"
+  "https://github.com/payloadbay/crane/releases/download/$Version/install.ps1"
 Get-Content install.ps1                       # read it
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Version -DryRun
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Version
@@ -196,7 +196,7 @@ Clone the repository and run it with Node 22.23.5 or newer; there is nothing to
 build.
 
 ```sh
-git clone https://github.com/payloadbay/runner.git
+git clone https://github.com/payloadbay/crane.git
 cd crane
 ```
 

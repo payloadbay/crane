@@ -10,7 +10,7 @@ if (flag === "--version" || flag === "-v") {
 	process.exit(0);
 }
 if (flag === "--help" || flag === "-h") {
-	console.log("crane: deliver Payload Bay webhooks to a private local receiver.\n\nConfiguration is environment only: PAYLOADBAY_URL, PAYLOADBAY_CRANE_TARGET and PAYLOADBAY_CRANE_TOKEN\nare required. See https://github.com/payloadbay/runner#run\n\nUsage: crane [--help | --version]");
+	console.log("crane: deliver Payload Bay webhooks to a private local receiver.\n\nConfiguration is environment only: PAYLOADBAY_URL, PAYLOADBAY_CRANE_TARGET and PAYLOADBAY_CRANE_TOKEN\nare required. See https://github.com/payloadbay/crane#run\n\nUsage: crane [--help | --version]");
 	process.exit(0);
 }
 

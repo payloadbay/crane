@@ -10,7 +10,7 @@
 #              current user; the script never uses sudo.
 #   --name     The installed file name (default crane). Use another one, such as payloadbay-crane, when a
 #              different crane is already on PATH (Google's container registry tool has the same name).
-#   --repo     The GitHub repository to download from (default payloadbay/runner).
+#   --repo     The GitHub repository to download from (default payloadbay/crane).
 #   --dry-run  Print what would be downloaded and installed, then stop. Nothing is downloaded except, for
 #              "--version latest", the lookup of the newest stable tag.
 #   --verify-attestation
@@ -31,7 +31,7 @@
 # another host. A warning is printed whenever one is in use.
 set -eu
 
-DEFAULT_REPO='payloadbay/runner'
+DEFAULT_REPO='payloadbay/crane'
 DEFAULT_DIR='/usr/local/bin'
 BIN_NAME='crane'
 TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$'
@@ -54,7 +54,7 @@ Usage: install.sh --version <vX.Y.Z[-alpha.N] | latest> [--dir DIR] [--name NAME
   --version  Required. A release tag (for example v0.1.0-alpha.1) or "latest" (newest stable release only).
   --dir      Install directory (default /usr/local/bin). Must exist and be writable; no sudo is used.
   --name     Installed file name (default crane), for when another crane is already on PATH.
-  --repo     GitHub repository to download from (default payloadbay/runner).
+  --repo     GitHub repository to download from (default payloadbay/crane).
   --dry-run  Show what would be installed without downloading or installing anything.
   --verify-attestation
              Also run "gh attestation verify" (requires the GitHub CLI).

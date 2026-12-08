@@ -23,7 +23,7 @@ The installed file name without .exe. Default: crane. Use another one, such as p
 crane is already on PATH (Google's container registry tool has the same name).
 
 .PARAMETER Repo
-The GitHub repository to download from. Default: payloadbay/runner.
+The GitHub repository to download from. Default: payloadbay/crane.
 
 .PARAMETER DryRun
 Print what would be downloaded and installed, then stop.
@@ -40,7 +40,7 @@ param(
     [string]$Version,
     [string]$Dir,
     [string]$Name = 'crane',
-    [string]$Repo = 'payloadbay/runner',
+    [string]$Repo = 'payloadbay/crane',
     [switch]$DryRun,
     [switch]$VerifyAttestation
 )
