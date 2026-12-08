@@ -1,53 +1,38 @@
+import { lookup } from "node:dns/promises";
+
 const methods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 const forbiddenHeaders = new Set(["host", "connection", "content-length", "transfer-encoding", "upgrade", "proxy-authorization", "proxy-authenticate", "trailer", "te", "keep-alive", "x-payloadbay-delivery-id"]);
 const maximumBody = 1048576;
 
-const targetVariable = /^PAYLOADBAY_RUNNER_TARGET_([A-Za-z0-9_-]{1,64})$/;
-const healthVariable = /^PAYLOADBAY_RUNNER_HEALTH_([A-Za-z0-9_-]{1,64})$/;
-
-/** A local http(s) URL without credentials or fragment; a path is resolved against the base URL. */
-function localUrl(value, base, error) {
+/** An http(s) URL without credentials or fragment. */
+function httpUrl(value, error) {
 	let url;
 	try {
-		if (value.startsWith("/")) {
-			if (!base) throw Error("runner_base_url_required");
-			url = new URL(value, base);
-		} else url = new URL(value);
-	} catch (cause) {
-		if (cause.message === "runner_base_url_required") throw cause;
+		url = new URL(value);
+	} catch {
 		throw Error(error);
 	}
 	if (!["http:", "https:"].includes(url.protocol)) throw Error(error);
 	if (url.username || url.password || url.hash) throw Error("url_credentials_or_fragment_not_allowed");
 
-	return url.href;
+	return url;
 }
 
 /**
- * The local routes, all chosen by the operator. `PAYLOADBAY_RUNNER_TARGET` alone serves a single-target credential;
- * `PAYLOADBAY_RUNNER_TARGET_<KEY>` serves the target whose Runner key is `<key>` (the suffix in lower case), each
- * an absolute URL or a path against `PAYLOADBAY_RUNNER_BASE_URL`. Core only ever names a key, never an address.
+ * The origins a local URL from Core may use, from `PAYLOADBAY_RUNNER_ALLOW` (comma separated, for example
+ * `http://app:3000,http://localhost:8080`). Unset means any origin except the blocked metadata addresses.
  */
-function routes(environment) {
-	const base = environment.PAYLOADBAY_RUNNER_BASE_URL ? localUrl(environment.PAYLOADBAY_RUNNER_BASE_URL, undefined, "base_url_http_required") : undefined;
-	const keyed = new Map();
-	for (const [name, value] of Object.entries(environment)) {
-		const key = targetVariable.exec(name)?.[1]?.toLowerCase();
-		if (!key || value === undefined || value === "") continue;
-		if (keyed.has(key)) throw Error("duplicate_target_key");
-		keyed.set(key, { key, target: localUrl(value, base, "target_http_required") });
-	}
-	for (const [name, value] of Object.entries(environment)) {
-		const key = healthVariable.exec(name)?.[1]?.toLowerCase();
-		if (!key || value === undefined || value === "") continue;
-		if (!keyed.has(key)) throw Error("health_without_target");
-		keyed.get(key).health = localUrl(value, base, "health_http_required");
-	}
-	if (keyed.size > 64) throw Error("too_many_targets");
-	const fallback = environment.PAYLOADBAY_RUNNER_TARGET ? localUrl(environment.PAYLOADBAY_RUNNER_TARGET, base, "target_http_required") : undefined;
-	if (!fallback && !keyed.size) throw Error("target_http_required");
+function allowList(value) {
+	if (value === undefined || value.trim() === "") return undefined;
+	const origins = value.split(",").map((entry) => entry.trim()).filter(Boolean);
+	if (!origins.length || origins.length > 64) throw Error("allow_origin_invalid");
 
-	return { target: fallback, routes: [...keyed.values()].sort((a, b) => a.key.localeCompare(b.key)) };
+	return origins.map((origin) => {
+		const url = httpUrl(origin, "allow_origin_invalid");
+		if (url.pathname !== "/" || url.search) throw Error("allow_origin_invalid");
+
+		return url.origin;
+	});
 }
 
 export function configuration(environment) {
@@ -55,14 +40,17 @@ export function configuration(environment) {
 	if (server.protocol !== "https:" && !(server.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(server.hostname))) throw Error("server_https_required");
 	if (server.username || server.password || server.hash) throw Error("url_credentials_or_fragment_not_allowed");
 	if (server.pathname !== "/" || server.search) throw Error("server_origin_required");
-	const local = routes(environment);
+	// The Runner's own target is optional: a target with a local URL in Payload Bay brings its address with each delivery.
+	const target = environment.PAYLOADBAY_RUNNER_TARGET ? httpUrl(environment.PAYLOADBAY_RUNNER_TARGET, "target_http_required").href : undefined;
 	const token = environment.PAYLOADBAY_RUNNER_TOKEN;
 	if (!token || token.length < 32 || token.length > 4096 || /[\r\n]/.test(token)) throw Error("runner_token_required");
 
 	return {
 		server: server.origin,
-		...local,
+		target,
+		allow: allowList(environment.PAYLOADBAY_RUNNER_ALLOW),
 		token,
+		concurrency: integer(environment, "PAYLOADBAY_RUNNER_CONCURRENCY", 4, 1, 16),
 		timeoutMs: integer(environment, "PAYLOADBAY_RUNNER_TIMEOUT_MS", 15000, 1000, 60000),
 		pollIntervalMs: integer(environment, "PAYLOADBAY_RUNNER_POLL_INTERVAL_MS", 2000, 250, 10000),
 		maxBackoffMs: integer(environment, "PAYLOADBAY_RUNNER_MAX_BACKOFF_MS", 10000, 1000, 10000),
@@ -119,64 +107,50 @@ function deliveryEnvelope(input) {
 	const remaining = Date.parse(input.leaseExpiresAt) - Date.now();
 	if (!Number.isFinite(remaining) || remaining < 1000) throw Error("lease_expired");
 
-	// `target` is a Runner key, never an address: anything else is ignored, so an envelope can never pick a URL.
-	const key = typeof input.target === "string" && /^[a-z0-9_-]{1,64}$/.test(input.target) ? input.target : undefined;
+	// A local URL set on the target in Payload Bay. It is checked against the allow list and the blocked addresses
+	// before every delivery; an envelope without one uses the Runner's own PAYLOADBAY_RUNNER_TARGET.
+	const url = input.url === undefined ? undefined : httpUrl(typeof input.url === "string" && input.url.length <= 2048 ? input.url : "", "invalid_target_url").href;
 
-	return { id: input.id, leaseToken: input.leaseToken, key, method: input.method, body, headers, remaining, deadline: Date.now() + remaining };
+	return { id: input.id, leaseToken: input.leaseToken, url, method: input.method, body, headers, remaining, deadline: Date.now() + remaining };
+}
+
+/** Cloud metadata services: never a webhook receiver, and the usual target of a request forged on someone's behalf. */
+function blockedAddress(address) {
+	const ip = address.toLowerCase().replace(/^::ffff:/, "");
+	if (/^169\.254\./.test(ip)) return true;
+	if (/^fe[89ab][0-9a-f]:/.test(ip)) return true;
+
+	return ip === "fd00:ec2::254";
 }
 
 /**
- * The local URL for a delivery. A keyed claim only accepts deliveries for its own key; a keyless claim (a
- * single-target credential) sends to `PAYLOADBAY_RUNNER_TARGET`, or to the route of the key the envelope names.
+ * Where a delivery goes, and whether the address came from Payload Bay. A URL from the envelope must pass the
+ * allow list (when set) and must not resolve to a blocked metadata address; the Runner's own target is the
+ * operator's choice and is used as it is.
  */
-function localTarget(config, route, delivery) {
-	if (route) {
-		if (delivery.key !== route.key) throw Error("unknown_target_key");
+async function localTarget(config, delivery, resolve) {
+	if (!delivery.url) {
+		if (!config.target) throw Error("no_local_target");
 
-		return route.target;
+		return { url: config.target, fromCore: false };
 	}
-	if (delivery.key) {
-		const keyed = config.routes?.find((candidate) => candidate.key === delivery.key);
-		if (keyed) return keyed.target;
-	}
-	if (config.target) return config.target;
-	throw Error("unknown_target_key");
-}
+	const url = new URL(delivery.url);
+	if (config.allow && !config.allow.includes(url.origin)) throw Error("target_not_allowed");
+	const host = url.hostname.replace(/^\[|\]$/g, "");
+	const addresses = await resolve(host).catch(() => []);
+	if (addresses.some((entry) => blockedAddress(entry.address))) throw Error("target_blocked");
 
-/** Whether a key's local health URL answers 2xx. A key without one is always ready. */
-export async function routeReady(route, signal = new AbortController().signal) {
-	if (!route?.health) return true;
-	try {
-		const response = await fetch(route.health, { method: "GET", redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
-		await response.body?.cancel();
-
-		return response.status >= 200 && response.status < 300;
-	} catch {
-		return false;
-	}
+	return { url: url.href, fromCore: true };
 }
 
 /**
- * Claim and deliver one request. With a `route`, the claim names only that key, so Core hands out only its
- * deliveries and refreshes only its target's presence; a key whose local health check fails is not claimed at all.
+ * Claim and deliver one request. The response's status is always reported; its body only for the Runner's own
+ * target, never for a URL that came from Payload Bay, so a target URL cannot be used to read a private service.
  */
-export async function runOnce(config, signal = new AbortController().signal, route = undefined) {
-	if (route && !(await routeReady(route, signal))) return { state: "unready" };
+export async function runOnce(config, signal = new AbortController().signal, { resolve = (host) => lookup(host, { all: true }) } = {}) {
 	const transportSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
-	const claim = await fetch(config.server + "/api/v1/runner/claim", {
-		method: "POST",
-		headers: { authorization: "Bearer " + config.token, ...(route ? { "content-type": "application/json" } : {}) },
-		...(route ? { body: JSON.stringify({ targets: [route.key] }) } : {}),
-		redirect: "error",
-		signal: transportSignal,
-	});
+	const claim = await fetch(config.server + "/api/v1/runner/claim", { method: "POST", headers: { authorization: "Bearer " + config.token }, redirect: "error", signal: transportSignal });
 	if (claim.status === 204) return { state: "idle" };
-	if (claim.status === 400 || claim.status === 403) {
-		const code = await errorCode(claim, transportSignal);
-		// A key that is not (yet) bound only stops that key; a binding can be added later without a new token.
-		if (code === "runner_target_not_bound") throw Error("runner_target_not_bound");
-		if (code === "runner_targets_required") throw Error("runner_targets_required");
-	}
 	if (claim.status === 401 || claim.status === 403) throw Error("runner_authorization_denied");
 	if (!claim.ok) throw Error("claim_unavailable");
 	const envelope = JSON.parse((await boundedBody(claim, 1500000, transportSignal)).toString("utf8"));
@@ -184,7 +158,7 @@ export async function runOnce(config, signal = new AbortController().signal, rou
 	let target;
 	try {
 		delivery = deliveryEnvelope(envelope);
-		target = localTarget(config, route, delivery);
+		target = await localTarget(config, delivery, resolve);
 	} catch (error) {
 		await refuse(config, envelope, signal);
 		throw error;
@@ -193,9 +167,14 @@ export async function runOnce(config, signal = new AbortController().signal, rou
 	const localSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.min(config.timeoutMs, delivery.remaining - 500)))]);
 	let result;
 	try {
-		const response = await fetch(target, { method: delivery.method, headers: delivery.headers, ...(delivery.body.length ? { body: delivery.body } : {}), redirect: "manual", signal: localSignal });
-		const body = await boundedBody(response, 65536, localSignal);
-		result = { status: response.status, bodyBase64: body.toString("base64"), contentType: (response.headers.get("content-type") ?? "").slice(0, 1024) };
+		const response = await fetch(target.url, { method: delivery.method, headers: delivery.headers, ...(delivery.body.length ? { body: delivery.body } : {}), redirect: "manual", signal: localSignal });
+		if (target.fromCore) {
+			await response.body?.cancel();
+			result = { status: response.status, bodyBase64: "", contentType: "" };
+		} else {
+			const body = await boundedBody(response, 65536, localSignal);
+			result = { status: response.status, bodyBase64: body.toString("base64"), contentType: (response.headers.get("content-type") ?? "").slice(0, 1024) };
+		}
 	} catch {
 		if (signal.aborted) throw Error("cancelled");
 		result = { networkError: "local_delivery_failed" };
@@ -203,14 +182,6 @@ export async function runOnce(config, signal = new AbortController().signal, rou
 	const outcome = await acknowledge(config, delivery, result, signal);
 
 	return outcome === "committed" ? { state: "reported", deliveryId: delivery.id, status: result.status } : { state: "lease_lost", deliveryId: delivery.id };
-}
-
-async function errorCode(response, signal) {
-	try {
-		return JSON.parse((await boundedBody(response, 16384, signal)).toString("utf8"))?.error?.code;
-	} catch {
-		return undefined;
-	}
 }
 
 /**

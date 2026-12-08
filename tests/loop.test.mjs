@@ -40,7 +40,7 @@ async function fixture(run, { count = 1, receiverDelay = 0, claimStatus = 200 } 
 	receiver.listen(0, "127.0.0.1");
 	core.listen(0, "127.0.0.1");
 	await Promise.all([once(receiver, "listening"), once(core, "listening")]);
-	const environment = { PAYLOADBAY_URL: "http://127.0.0.1:" + core.address().port, PAYLOADBAY_RUNNER_TARGET: "http://127.0.0.1:" + receiver.address().port + "/hook", PAYLOADBAY_RUNNER_TOKEN: token, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "250" };
+	const environment = { PAYLOADBAY_URL: "http://127.0.0.1:" + core.address().port, PAYLOADBAY_RUNNER_TARGET: "http://127.0.0.1:" + receiver.address().port + "/hook", PAYLOADBAY_RUNNER_TOKEN: token, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "250", PAYLOADBAY_RUNNER_CONCURRENCY: "1" };
 	try {
 		await run({ environment, config: configuration(environment), state });
 	} finally {
@@ -56,8 +56,9 @@ test("configuration defaults and bounds the loop settings", () => {
 		{
 			server: undefined,
 			target: undefined,
-			routes: [],
+			allow: undefined,
 			token: undefined,
+			concurrency: 4,
 			timeoutMs: 15000,
 			pollIntervalMs: 2000,
 			maxBackoffMs: 10000,
@@ -66,7 +67,7 @@ test("configuration defaults and bounds the loop settings", () => {
 	);
 	assert.equal(configuration({ ...env, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "500" }).pollIntervalMs, 500);
 	assert.equal(configuration({ ...env, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "10000", PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "10000" }).pollIntervalMs, 10000);
-	for (const bad of [{ PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "10" }, { PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "10001" }, { PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "60000" }, { PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "10001" }, { PAYLOADBAY_RUNNER_TIMEOUT_MS: "abc" }, { PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "-1" }, { PAYLOADBAY_RUNNER_GRACE_MS: "999999999" }, { PAYLOADBAY_RUNNER_TIMEOUT_MS: "1.5e3" }]) assert.throws(() => configuration({ ...env, ...bad }), /out_of_range/);
+	for (const bad of [{ PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "10" }, { PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "10001" }, { PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "60000" }, { PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "10001" }, { PAYLOADBAY_RUNNER_TIMEOUT_MS: "abc" }, { PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "-1" }, { PAYLOADBAY_RUNNER_GRACE_MS: "999999999" }, { PAYLOADBAY_RUNNER_TIMEOUT_MS: "1.5e3" }, { PAYLOADBAY_RUNNER_CONCURRENCY: "0" }, { PAYLOADBAY_RUNNER_CONCURRENCY: "17" }]) assert.throws(() => configuration({ ...env, ...bad }), /out_of_range/);
 });
 
 test("backoff grows exponentially, is jittered and never exceeds the cap", () => {

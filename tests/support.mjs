@@ -115,7 +115,7 @@ export async function receiver(handler = (_request, response) => response.writeH
 }
 
 export function settings(corePort, receiverPort, extra = {}) {
-	return configuration({ PAYLOADBAY_URL: "http://127.0.0.1:" + corePort, PAYLOADBAY_RUNNER_TARGET: "http://127.0.0.1:" + receiverPort + "/webhook", PAYLOADBAY_RUNNER_TOKEN: token, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "250", PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "1000", ...extra });
+	return configuration({ PAYLOADBAY_URL: "http://127.0.0.1:" + corePort, PAYLOADBAY_RUNNER_TARGET: "http://127.0.0.1:" + receiverPort + "/webhook", PAYLOADBAY_RUNNER_TOKEN: token, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "250", PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "1000", PAYLOADBAY_RUNNER_CONCURRENCY: "1", ...extra });
 }
 
 export async function until(condition, timeout = 8000) {
