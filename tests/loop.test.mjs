@@ -56,6 +56,7 @@ test("configuration defaults and bounds the loop settings", () => {
 		{
 			server: undefined,
 			target: undefined,
+			routes: [],
 			token: undefined,
 			timeoutMs: 15000,
 			pollIntervalMs: 2000,

@@ -205,6 +205,9 @@ In Core, create the Runner credential through the API with an account or API key
 that has `destinations.configure` and `payload.read`:
 
 - for a forwarding target (`"kind": "runner"`): `POST /api/v1/targets/{targetId}/runner`
+- for several forwarding targets served by one Runner: give each target a Runner key
+  (`runnerKey`), then `POST /api/v1/projects/{projectId}/runner-credentials` with
+  `{"targetIds": [...]}`. Targets can be added or removed later without a new token.
 - for a destination: `POST /api/v1/destinations/{destinationId}/runner`, then publish
   the route again
 
@@ -221,7 +224,10 @@ never command-line arguments, and none of them is written to logs.
 | Variable                          | Required | Default | Meaning                                                                                               |
 | --------------------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------- |
 | `PAYLOADBAY_URL`                  | yes      |         | Payload Bay HTTPS origin, no path. Plain HTTP is accepted only on loopback, for development.          |
-| `PAYLOADBAY_RUNNER_TARGET`        | yes      |         | The local HTTP(S) URL deliveries are sent to. The server can never change it.                         |
+| `PAYLOADBAY_RUNNER_TARGET`        | yes, unless keyed routes are set |  | The local HTTP(S) URL deliveries are sent to. The server can never change it.                         |
+| `PAYLOADBAY_RUNNER_TARGET_<KEY>`  | no       |         | The local route for the Runner target whose key is `<key>` (the suffix in lower case): an absolute HTTP(S) URL, or a path against `PAYLOADBAY_RUNNER_BASE_URL`. See [Several targets](#several-targets). |
+| `PAYLOADBAY_RUNNER_BASE_URL`      | no       |         | Base URL for keyed routes and health URLs given as a path.                                            |
+| `PAYLOADBAY_RUNNER_HEALTH_<KEY>`  | no       |         | Local health URL for a key. While it does not answer `2xx`, the key is not claimed.                   |
 | `PAYLOADBAY_RUNNER_TOKEN`         | yes      |         | Runner credential (`pabr_...`) from Core. Keep it in local secret storage.                            |
 | `PAYLOADBAY_RUNNER_POLL_INTERVAL_MS` | no    | 2000    | Pause between polls while idle (250 to 10000). Values above 10000 are rejected at start-up so the Runner always polls well inside Core's 20 second presence window. |
 | `PAYLOADBAY_RUNNER_TIMEOUT_MS`    | no       | 15000   | Longest wait for the local receiver (1000 to 60000), further bounded by the lease.                    |
@@ -234,6 +240,34 @@ export PAYLOADBAY_RUNNER_TARGET=http://localhost:3000/webhooks
 export PAYLOADBAY_RUNNER_TOKEN=...   # from your secret store
 payloadbay-runner                   # from source: node src/cli.mjs, or bun run start
 ```
+
+### Several targets
+
+One Runner with one token can serve several Runner targets of a project, each on
+its own local route. Core names the key of each delivery and never sends an
+address; the Runner maps keys to routes from its environment:
+
+```sh
+export PAYLOADBAY_URL=https://payloadbay.example
+export PAYLOADBAY_RUNNER_TOKEN=...
+export PAYLOADBAY_RUNNER_BASE_URL=http://app:3000
+export PAYLOADBAY_RUNNER_TARGET_CREEM=/payment/creem/webhook
+export PAYLOADBAY_RUNNER_TARGET_STRIPE=/payment/stripe/webhook
+export PAYLOADBAY_RUNNER_TARGET_EVENTSUB=/twitch/eventsub
+export PAYLOADBAY_RUNNER_HEALTH_STRIPE=/health
+payloadbay-runner
+```
+
+The suffix is the key in upper or lower case; a key with `-` needs the `-` in the
+variable name too, which shells cannot `export` (container environments can), so
+prefer `_` in keys. Each key polls in its own loop, so a slow or failing route
+holds up only its own target. A key whose health URL fails is left out of claims:
+its target turns unhealthy in Core and failover applies before a delivery is
+attempted. A key the credential is not bound to is retried at the backoff cap
+(`target key not bound`) until it is bound, while the other keys keep delivering.
+A delivery for a key the Runner has no route for is refused as
+`local_delivery_failed`. Starting with only `PAYLOADBAY_RUNNER_TARGET` against a
+credential that serves several targets stops the Runner with exit code 1.
 
 The Runner prints a start message and one line per event (`delivery reported`,
 `transport unavailable`) and never prints the token, the target URL or any payload.
@@ -268,7 +302,8 @@ It exits with code 1 for a malformed configuration or a rejected credential.
   usable id and lease token cannot be acknowledged and is dropped; Core then fails it
   when the lease expires.
 - **Rejected credential.** `401` or `403` (revoked, rotated, or the creator lost
-  access), on a claim or an acknowledgement, is permanent: the Runner stops with
+  access), on a claim or an acknowledgement, is permanent (except `403
+  runner_target_not_bound` for one key, see [Several targets](#several-targets)): the Runner stops with
   exit code 1 instead of retrying.
 - **Graceful shutdown.** On `SIGINT` or `SIGTERM` the Runner stops claiming new
   work, lets the delivery in flight finish and be acknowledged (retries included, up
@@ -290,8 +325,11 @@ Both endpoints require `Authorization: Bearer <token>` and answer with
 `cache-control: no-store`. Errors use the envelope
 `{ "error": { "code", "message", "correlationId" } }`.
 
-`POST /api/v1/runner/claim` returns `204` when idle, or `200` with one delivery:
-`id`, `leaseToken`, `leaseExpiresAt`, `method`, `headers`, `bodyBase64` and a stable
+`POST /api/v1/runner/claim` takes an optional JSON body `{ "targets": ["stripe"] }`
+naming the Runner keys the claim serves; the Runner sends one key per claim loop
+and no body for a single target. It returns `204` when idle, or `200` with one
+delivery: `id`, `target` (the Runner key, when the target has one), `leaseToken`,
+`leaseExpiresAt`, `method`, `headers`, `bodyBase64` and a stable
 `idempotencyKey` (64 hexadecimal characters) shared by every attempt of the same
 logical send. Core only hands out a delivery with more than one second of lease
 left and never hands the same lease out twice. The Runner refuses a delivery that

@@ -10,7 +10,7 @@ if (flag === "--version" || flag === "-v") {
 	process.exit(0);
 }
 if (flag === "--help" || flag === "-h") {
-	console.log("payloadbay-runner: deliver Payload Bay webhooks to a private local receiver.\n\nConfiguration is environment only: PAYLOADBAY_URL, PAYLOADBAY_RUNNER_TARGET and PAYLOADBAY_RUNNER_TOKEN\nare required. See https://github.com/payloadbay/runner#run\n\nUsage: payloadbay-runner [--help | --version]");
+	console.log("payloadbay-runner: deliver Payload Bay webhooks to a private local receiver.\n\nConfiguration is environment only: PAYLOADBAY_URL, PAYLOADBAY_RUNNER_TOKEN and either PAYLOADBAY_RUNNER_TARGET\nor one PAYLOADBAY_RUNNER_TARGET_<KEY> per Runner key (with PAYLOADBAY_RUNNER_BASE_URL for paths) are required. See https://github.com/payloadbay/runner#run\n\nUsage: payloadbay-runner [--help | --version]");
 	process.exit(0);
 }
 
@@ -31,6 +31,10 @@ try {
 	await runLoop(config, stop.signal, { log });
 	console.log("Runner stopped.");
 } catch (error) {
-	console.error(error.message === "runner_authorization_denied" ? "Runner stopped: Payload Bay rejected the credential." : "Runner stopped. Check configuration and destination authorization.");
+	const reasons = {
+		runner_authorization_denied: "Runner stopped: Payload Bay rejected the credential.",
+		runner_targets_required: "Runner stopped: this credential serves several targets. Set PAYLOADBAY_RUNNER_TARGET_<KEY> for each Runner key.",
+	};
+	console.error(reasons[error.message] ?? "Runner stopped. Check configuration and destination authorization.");
 	process.exitCode = 1;
 }

@@ -17,7 +17,8 @@ test("--help documents the environment-only configuration and exits 0 without a 
 	for (const flag of ["--help", "-h"]) {
 		const result = cli(flag);
 		assert.equal(result.status, 0);
-		assert.match(result.stdout, /PAYLOADBAY_URL, PAYLOADBAY_RUNNER_TARGET and PAYLOADBAY_RUNNER_TOKEN/);
+		assert.match(result.stdout, /PAYLOADBAY_URL, PAYLOADBAY_RUNNER_TOKEN and either PAYLOADBAY_RUNNER_TARGET/);
+		assert.match(result.stdout, /PAYLOADBAY_RUNNER_TARGET_<KEY>/);
 		assert.doesNotMatch(result.stdout, /pabr_/);
 	}
 });
