@@ -37,7 +37,8 @@ func uuid() string {
 }
 
 // Fault outcomes: answered (the fault wrote the response itself), commitThenDrop (process a completion, then kill the
-// connection before the response) and leaseThenTruncate (take the lease on a claim, then cut the response in half).
+// connection before the response) and leaseThenTruncate (lease the next delivery on the stream, then cut its line in
+// half and drop the connection).
 const (
 	answered          = "answered"
 	commitThenDrop    = "commit-then-drop"
@@ -64,8 +65,9 @@ type ack struct {
 // two /api/v1/crane routes), spoken over a real HTTP socket:
 //
 //   - bearer pabc_ + 64 hex only, otherwise 401 with the {error: {code, message, correlationId}} envelope;
-//   - claim: 204 when idle, otherwise 200 with the delivery and a fresh single-use lease; a claimed delivery is never
-//     handed out again, its lease just expires;
+//   - connect: 200 with an NDJSON stream: hello, then every queued delivery as an http line with a fresh single-use
+//     lease the moment it is queued, and a ping each heartbeat; a pushed delivery is never handed out again, its lease
+//     just expires;
 //   - complete: 204 for a live lease; an identical repeat is accepted, a different report is 409
 //     delivery_result_changed, an expired, unknown or wrong lease is 409 stale_delivery, an invalid body is 400.
 type core struct {
@@ -73,8 +75,9 @@ type core struct {
 	mu       sync.Mutex
 	queue    []map[string]any
 	leases   map[string]*lease
-	claims   int
+	connects int
 	acks     []ack
+	wake     chan struct{}
 	seenAt   time.Time
 	faults   []fault
 	leaseFor time.Duration
@@ -83,7 +86,7 @@ type core struct {
 }
 
 func newCore(t *testing.T) *core {
-	c := &core{t: t, leases: map[string]*lease{}, leaseFor: 30 * time.Second}
+	c := &core{t: t, leases: map[string]*lease{}, leaseFor: 30 * time.Second, wake: make(chan struct{})}
 	c.open(0)
 	t.Cleanup(c.close)
 
@@ -126,6 +129,8 @@ func (c *core) enqueue(overrides map[string]any) map[string]any {
 	}
 	c.mu.Lock()
 	c.queue = append(c.queue, delivery)
+	close(c.wake)
+	c.wake = make(chan struct{})
 	c.mu.Unlock()
 
 	return delivery
@@ -145,11 +150,123 @@ func (c *core) expireLeases() {
 	c.mu.Unlock()
 }
 
-func (c *core) snapshot() (acks []ack, claims int, queued int, seenAt time.Time) {
+func (c *core) snapshot() (acks []ack, connects int, queued int, seenAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return append([]ack(nil), c.acks...), c.claims, len(c.queue), c.seenAt
+	return append([]ack(nil), c.acks...), c.connects, len(c.queue), c.seenAt
+}
+
+// testHeartbeat keeps the tests fast: a Crane gives up on a stream silent for three of them.
+const testHeartbeat = 200 * time.Millisecond
+
+// lease takes the next queued delivery and returns its envelope with a fresh lease, or nil when the queue is empty.
+func (c *core) lease() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.queue) == 0 {
+		return nil
+	}
+	delivery := c.queue[0]
+	c.queue = c.queue[1:]
+	leaseToken := randomHex(32)
+	duration := c.leaseFor
+	if custom, ok := delivery["leaseMs"].(int); ok {
+		duration = time.Duration(custom) * time.Millisecond
+	}
+	expires := time.Now().Add(duration)
+	c.leases[delivery["id"].(string)] = &lease{token: leaseToken, expires: expires}
+	envelope := map[string]any{"type": "http"}
+	for key, value := range delivery {
+		if key != "leaseMs" {
+			envelope[key] = value
+		}
+	}
+	envelope["leaseToken"] = leaseToken
+	if _, set := envelope["leaseExpiresAt"]; !set {
+		envelope["leaseExpiresAt"] = expires.UTC().Format("2006-01-02T15:04:05.000Z")
+	}
+	line, _ := json.Marshal(envelope)
+
+	return append(line, '\n')
+}
+
+// stream serves one tunnel until the Crane disconnects or the server closes.
+func (c *core) stream(w http.ResponseWriter, r *http.Request, outcome string) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(200)
+	flusher := w.(http.Flusher)
+	_, _ = fmt.Fprintf(w, `{"type":"hello","heartbeatMs":%d}`+"\n", testHeartbeat.Milliseconds())
+	flusher.Flush()
+	if outcome == leaseThenTruncate {
+		line := c.lease()
+		_, _ = w.Write(line[:len(line)/2])
+		flusher.Flush()
+		time.Sleep(30 * time.Millisecond)
+		panic(http.ErrAbortHandler)
+	}
+	ticker := time.NewTicker(testHeartbeat)
+	defer ticker.Stop()
+	for {
+		for line := c.lease(); line != nil; line = c.lease() {
+			_, _ = w.Write(line)
+		}
+		flusher.Flush()
+		c.mu.Lock()
+		wake := c.wake
+		c.mu.Unlock()
+		select {
+		case <-wake:
+		case <-ticker.C:
+			c.mu.Lock()
+			c.seenAt = time.Now()
+			c.mu.Unlock()
+			_, _ = io.WriteString(w, `{"type":"ping"}`+"\n")
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+// pushRaw is a fault that opens the stream and sends one line of the test's choosing, then stays connected.
+func pushRaw(line string) func(http.ResponseWriter, *http.Request) string {
+	return func(w http.ResponseWriter, r *http.Request) string {
+		w.WriteHeader(200)
+		_, _ = fmt.Fprintf(w, `{"type":"hello","heartbeatMs":%d}`+"\n%s\n", testHeartbeat.Milliseconds(), line)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		return answered
+	}
+}
+
+// runOnce opens the tunnel, delivers the first request Core pushes and closes the tunnel again. It reports "idle" when
+// nothing arrives within a short wait.
+func runOnce(ctx context.Context, config Config) (Result, error) {
+	session, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pushed := make(chan map[string]any, 1)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- Connect(session, config, func() {}, func(envelope map[string]any) {
+			select {
+			case pushed <- envelope:
+			default:
+			}
+		})
+	}()
+	select {
+	case envelope := <-pushed:
+		cancel()
+		<-ended
+		return Handle(ctx, config, envelope)
+	case err := <-ended:
+		return Result{}, err
+	case <-time.After(500 * time.Millisecond):
+		cancel()
+		<-ended
+		return Result{State: "idle"}, nil
+	}
 }
 
 func (c *core) ackCount() int { acks, _, _, _ := c.snapshot(); return len(acks) }
@@ -171,8 +288,8 @@ func (c *core) handle(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, body)
 	}
 	phase := "complete"
-	if strings.HasSuffix(r.URL.Path, "/claim") {
-		phase = "claim"
+	if strings.HasSuffix(r.URL.Path, "/connect") {
+		phase = "connect"
 	}
 	outcome := ""
 	c.mu.Lock()
@@ -189,52 +306,21 @@ func (c *core) handle(w http.ResponseWriter, r *http.Request) {
 	if outcome == answered {
 		return
 	}
-	if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+token {
+	wantMethod := http.MethodPost
+	if phase == "connect" {
+		wantMethod = http.MethodGet
+	}
+	if r.Method != wantMethod || r.Header.Get("Authorization") != "Bearer "+token {
 		send(401, errorBody("unauthenticated", "Crane authentication required"))
 		return
 	}
 	c.mu.Lock()
 	c.seenAt = time.Now()
-	if phase == "claim" {
-		c.claims++
-		if len(c.queue) == 0 {
-			c.mu.Unlock()
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(204)
-			return
-		}
-		delivery := c.queue[0]
-		c.queue = c.queue[1:]
-		leaseToken := randomHex(32)
-		duration := c.leaseFor
-		if custom, ok := delivery["leaseMs"].(int); ok {
-			duration = time.Duration(custom) * time.Millisecond
-		}
-		expires := time.Now().Add(duration)
-		c.leases[delivery["id"].(string)] = &lease{token: leaseToken, expires: expires}
+	if phase == "connect" {
+		c.connects++
 		c.mu.Unlock()
-		envelope := map[string]any{}
-		for key, value := range delivery {
-			if key != "leaseMs" {
-				envelope[key] = value
-			}
-		}
-		envelope["leaseToken"] = leaseToken
-		if _, set := envelope["leaseExpiresAt"]; !set {
-			envelope["leaseExpiresAt"] = expires.UTC().Format("2006-01-02T15:04:05.000Z")
-		}
-		payload, _ := json.Marshal(envelope)
-		if outcome != leaseThenTruncate {
-			send(200, string(payload))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
-		w.WriteHeader(200)
-		_, _ = w.Write(payload[:len(payload)/2])
-		w.(http.Flusher).Flush()
-		time.Sleep(30 * time.Millisecond)
-		panic(http.ErrAbortHandler)
+		c.stream(w, r, outcome)
+		return
 	}
 	c.mu.Unlock()
 	match := completePath.FindStringSubmatch(r.URL.Path)
@@ -332,7 +418,7 @@ func environment(values map[string]string) func(string) (string, bool) {
 }
 
 func settings(t *testing.T, c *core, local *receiver, extra map[string]string) Config {
-	values := map[string]string{"PAYLOADBAY_URL": c.url(), "PAYLOADBAY_CRANE_TARGET": local.url("/webhook"), "PAYLOADBAY_CRANE_TOKEN": token, "PAYLOADBAY_CRANE_POLL_INTERVAL_MS": "250", "PAYLOADBAY_CRANE_MAX_BACKOFF_MS": "1000"}
+	values := map[string]string{"PAYLOADBAY_URL": c.url(), "PAYLOADBAY_CRANE_TARGET": local.url("/webhook"), "PAYLOADBAY_CRANE_TOKEN": token, "PAYLOADBAY_CRANE_RETRY_INTERVAL_MS": "250", "PAYLOADBAY_CRANE_MAX_BACKOFF_MS": "1000"}
 	for key, value := range extra {
 		values[key] = value
 	}

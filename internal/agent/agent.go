@@ -29,19 +29,22 @@ var (
 // receiver's redirect is reported as its status. The local client forwards Accept-Encoding as given and never
 // decompresses, so the receiver gets the original headers and the Crane reports the bytes it got.
 var (
-	coreClient = &http.Client{
-		Transport:     &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second},
+	coreTransport = &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
+	coreClient    = &http.Client{
+		Transport:     coreTransport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return Failure("redirect_refused") },
 	}
-	localClient = &http.Client{
-		Transport:     &http.Transport{Proxy: nil, DisableCompression: true, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second},
+	// The tunnel shares the transport, so acknowledgements reuse its HTTP/2 connection where Core offers one.
+	streamClient = coreClient
+	localClient  = &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableCompression: true, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 )
 
-// Result is what one claim led to: "idle" (nothing waiting), "reported" (delivered and acknowledged) or "lease_lost"
-// (Core refused the report because the lease had ended). Status is the receiver's status for a reported delivery, or 0
-// when the receiver could not be reached.
+// Result is what one pushed delivery led to: "reported" (delivered and acknowledged) or "lease_lost" (Core refused the
+// report because the lease had ended). Status is the receiver's status for a reported delivery, or 0 when the receiver
+// could not be reached.
 type Result struct {
 	State      string
 	DeliveryID string
@@ -66,37 +69,10 @@ type report struct {
 
 var localFailure = report{NetworkError: "local_delivery_failed"}
 
-// RunOnce claims at most one delivery, replays it to the receiver and reports the outcome. Cancelling ctx stops the
-// work in flight; a cancelled delivery is never reported as a success.
-func RunOnce(ctx context.Context, config Config) (Result, error) {
-	claimContext, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(claimContext, http.MethodPost, config.Server+"/api/v1/crane/claim", nil)
-	if err != nil {
-		return Result{}, err
-	}
-	request.Header.Set("Authorization", "Bearer "+config.Token)
-	response, err := coreClient.Do(request)
-	if err != nil {
-		return Result{}, transportError(ctx, "claim_unavailable")
-	}
-	defer response.Body.Close()
-	switch {
-	case response.StatusCode == http.StatusNoContent:
-		return Result{State: "idle"}, nil
-	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
-		return Result{}, ErrAuthorizationDenied
-	case response.StatusCode < 200 || response.StatusCode > 299:
-		return Result{}, Failure("claim_unavailable")
-	}
-	raw, err := boundedBody(response.Body, 1500000)
-	if err != nil {
-		return Result{}, transportError(ctx, "claim_unavailable")
-	}
-	var envelope map[string]any
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return Result{}, Failure("invalid_delivery")
-	}
+// Handle replays one pushed delivery to the receiver and reports the outcome. An envelope the Crane will not hand to
+// the receiver is refused at once. Cancelling ctx stops the work in flight; a cancelled delivery is never reported as a
+// success.
+func Handle(ctx context.Context, config Config, envelope map[string]any) (Result, error) {
 	work, err := deliveryEnvelope(envelope)
 	if err != nil {
 		refuse(ctx, config, envelope)
@@ -120,14 +96,6 @@ func RunOnce(ctx context.Context, config Config) (Result, error) {
 	}
 
 	return Result{State: "reported", DeliveryID: work.id, Status: status}, nil
-}
-
-func transportError(ctx context.Context, code Failure) error {
-	if ctx.Err() != nil {
-		return ErrCancelled
-	}
-
-	return code
 }
 
 // deliver sends the request to the receiver and returns its answer, at most 64 KiB of it, or a network error.
@@ -205,7 +173,7 @@ func leaseLeft(envelope map[string]any) (time.Duration, bool) {
 	return time.Until(expires), true
 }
 
-// deliveryEnvelope checks a claimed delivery before anything reaches the receiver.
+// deliveryEnvelope checks a pushed delivery before anything reaches the receiver.
 func deliveryEnvelope(envelope map[string]any) (delivery, error) {
 	id, lease, ok := usableLease(envelope)
 	if !ok {

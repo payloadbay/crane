@@ -24,7 +24,7 @@
 
 # Payload Bay Crane
 
-Crane delivers events from Payload Bay to an application that has no public port. Payload Bay receives and stores the webhook; Crane runs next to your application, claims the delivery over an outbound HTTPS connection and forwards it to a fixed local URL. Nothing has to accept inbound traffic.
+Crane delivers events from Payload Bay to an application that has no public port. Payload Bay receives and stores the webhook; Crane runs next to your application, keeps one permanent outbound HTTPS connection to Payload Bay, like a tunnel, and forwards every delivery pushed down it to a fixed local URL. Nothing has to accept inbound traffic.
 
 Crane is a single static binary of about 7 MB with no runtime dependencies. It reads its configuration from the environment only and never logs the token, the target URL or a payload.
 
@@ -213,10 +213,10 @@ Configuration is environment only. The server URL, the local target and the toke
 | `PAYLOADBAY_URL` | yes | | Payload Bay HTTPS origin, no path. Plain HTTP is accepted only on loopback, for development. |
 | `PAYLOADBAY_CRANE_TARGET` | yes | | The local HTTP(S) URL deliveries are sent to. The server can never change it. |
 | `PAYLOADBAY_CRANE_TOKEN` | yes | | The Crane credential (`pabc_...`). |
-| `PAYLOADBAY_CRANE_POLL_INTERVAL_MS` | no | 2000 | Pause between polls while idle (250 to 10000), so Crane always polls well inside Core's 20 second presence window. |
+| `PAYLOADBAY_CRANE_RETRY_INTERVAL_MS` | no | 1000 | First reconnect delay after the tunnel drops (250 to 10000); it doubles with every failed attempt. |
 | `PAYLOADBAY_CRANE_TIMEOUT_MS` | no | 15000 | Longest wait for the local receiver (1000 to 60000), further bounded by the lease. |
 | `PAYLOADBAY_CRANE_MAX_BACKOFF_MS` | no | 10000 | Cap on the reconnect backoff after transport failures (1000 to 10000). |
-| `PAYLOADBAY_CRANE_GRACE_MS` | no | 10000 | How long a delivery in flight may finish after a stop signal (0 to 120000). |
+| `PAYLOADBAY_CRANE_GRACE_MS` | no | 10000 | How long the deliveries in flight may finish after a stop signal (0 to 120000). |
 
 ```sh
 export PAYLOADBAY_URL=https://payloadbay.example
@@ -225,16 +225,16 @@ export PAYLOADBAY_CRANE_TOKEN=...   # from your secret store
 crane
 ```
 
-`crane --version` prints the version and `crane --help` the variables. Crane prints a start message and one line per event (`delivery reported`, `transport unavailable`). It exits with code 1 for a malformed configuration or a rejected credential.
+`crane --version` prints the version and `crane --help` the variables. Crane prints a start message and one line per event (`connected`, `delivery reported`, `connection lost`, `transport unavailable`). It exits with code 1 for a malformed configuration or a rejected credential.
 
 ## Behavior
 
-- **Polling is the connection.** Crane calls `POST /api/v1/crane/claim` repeatedly. An idle poll returns 204 and is the heartbeat: a Crane target in Core is healthy only while its Crane keeps polling. After a delivery Crane polls again at once, so a backlog drains without the idle pause.
-- **Disconnect and reconnect.** A failed claim (network drop, reset, timeout, `5xx`, `429`) is retried with exponential backoff and full jitter, capped at `PAYLOADBAY_CRANE_MAX_BACKOFF_MS`. The delay resets after any success. While Crane is offline, Core marks its target disconnected after 20 seconds and routes events to the next healthy target or queues them. If the connection drops while a claim response is still arriving, Crane never learns the lease and does not call the receiver; Core lets the lease expire (`crane_lease_expired`) and redelivers.
+- **The tunnel is the connection.** Crane opens `GET /api/v1/crane/connect` and keeps it open. Payload Bay pushes every delivery down it the moment it is queued, and a heartbeat each few seconds: a Crane target in Core is healthy only while its tunnel is open. Deliveries run in parallel, each in its own goroutine, so a slow receiver call never holds up the next delivery. A backlog that queued while Crane was offline arrives oldest first as soon as it connects.
+- **Disconnect and reconnect.** A tunnel that drops, cannot be opened (network error, timeout, `5xx`, `429`) or stays silent for three heartbeats is reopened with exponential backoff and full jitter, starting at `PAYLOADBAY_CRANE_RETRY_INTERVAL_MS` and capped at `PAYLOADBAY_CRANE_MAX_BACKOFF_MS`. The delay resets once a tunnel opens. While Crane is offline, Core marks its target disconnected after 15 seconds and routes events to the next healthy target or queues them. If the connection drops while a delivery line is still arriving, Crane never learns the lease and does not call the receiver; Core lets the lease expire (`crane_lease_expired`) and redelivers.
 - **Acknowledgement.** After the receiver answers, Crane reports the result and retries the identical report until the lease ends. Core accepts a repeat of the same report, so a dropped connection cannot lose or change the outcome. `409` (`stale_delivery`, `delivery_result_changed`) or `400` means Core will not take the report; Crane logs `delivery lease lost` and continues.
 - **Invalid deliveries.** A delivery Crane refuses to forward (malformed, body over 1 MiB, bad headers or method) is acknowledged as `local_delivery_failed` within its lease, so Core fails over at once; the receiver is never called.
-- **Rejected credential.** `401` or `403` (revoked, rotated, or the creator lost access) is permanent: Crane stops with exit code 1 instead of retrying.
-- **Graceful shutdown.** On `SIGINT` or `SIGTERM` Crane stops claiming, lets the delivery in flight finish and be acknowledged within `PAYLOADBAY_CRANE_GRACE_MS`, and exits 0. A delivery still busy after the grace period is cancelled and never reported as a success; Core redelivers it after the lease. A second signal exits at once with code 130.
+- **Rejected credential.** `401` or `403` (revoked, rotated, or the creator lost access) is permanent: Crane stops with exit code 1 instead of retrying. Core checks the credential again with every heartbeat and closes the tunnel of a revoked one.
+- **Graceful shutdown.** On `SIGINT` or `SIGTERM` Crane closes the tunnel, so no new work arrives, lets the deliveries in flight finish and be acknowledged within `PAYLOADBAY_CRANE_GRACE_MS`, and exits 0. A delivery still busy after the grace period is cancelled and never reported as a success; Core redelivers it after the lease. A second signal exits at once with code 130.
 - **Bytes and redirects.** The original request bytes go to the fixed target. Local redirects are not followed, up to 64 KiB of the response is reported, and `host` and hop-by-hop headers are dropped.
 - **At least once.** If the receiver acted but the acknowledgement was lost, a later lease may deliver again. Receivers should deduplicate on `x-payloadbay-delivery-id`.
 
@@ -242,7 +242,7 @@ crane
 
 Both endpoints require `Authorization: Bearer <token>` and answer with `cache-control: no-store`. Errors use the envelope `{ "error": { "code", "message", "correlationId" } }`.
 
-`POST /api/v1/crane/claim` returns `204` when idle, or `200` with one delivery: `id`, `leaseToken`, `leaseExpiresAt`, `method`, `headers`, `bodyBase64` and a stable `idempotencyKey` (64 hexadecimal characters) shared by every attempt of the same logical send. Core hands out a delivery only with more than one second of lease left and never hands out the same lease twice. Crane refuses a delivery with less than a second left, bounds the local call by the remaining lease, and sends `idempotencyKey` to the receiver as `x-payloadbay-delivery-id`.
+`GET /api/v1/crane/connect` answers `200` with a stream of newline-delimited JSON. The first line is `{ "type": "hello", "heartbeatMs": 5000 }`, then `{ "type": "ping" }` every heartbeat, and one `{ "type": "http", ... }` line per delivery: `id`, `leaseToken`, `leaseExpiresAt`, `method`, `headers`, `bodyBase64` and a stable `idempotencyKey` (64 hexadecimal characters) shared by every attempt of the same logical send. Unknown line types are ignored. Core pushes a delivery only with more than one second of lease left, never pushes the same lease twice and keeps at most 256 deliveries per credential out unacknowledged. Crane refuses a delivery with less than a second left, bounds the local call by the remaining lease, and sends `idempotencyKey` to the receiver as `x-payloadbay-delivery-id`.
 
 `POST /api/v1/crane/deliveries/:id/complete` takes `{ "leaseToken": "...", "result": ... }` where `result` is `{ "status", "bodyBase64", "contentType" }` (at most 64 KiB of response) or `{ "networkError": "local_delivery_failed" }`, and answers `204`. A repeat of the same report is accepted; an expired, superseded, foreign or revoked lease gets `409 stale_delivery`, a different report for the same lease `409 delivery_result_changed`, and a malformed body `400 invalid_input`.
 
@@ -271,13 +271,13 @@ bun run check     # gofmt, go vet, Go tests with the race detector and coverage,
 | Path | Contents |
 | --- | --- |
 | `cmd/crane/` | Entry point: flags, signals, exit codes |
-| `internal/agent/` | Configuration, one claim, local delivery and acknowledgement (`RunOnce`), and the polling loop with backoff and graceful stop (`RunLoop`) |
+| `internal/agent/` | Configuration, the tunnel stream (`Connect`), local delivery and acknowledgement of one pushed request (`Handle`), and the loop with reconnect backoff, parallel deliveries and graceful stop (`RunLoop`) |
 | `deploy/` | `Dockerfile` (runtime image), `Dockerfile.bin` (binary-only image) and `nfpm.yaml` (Linux packages) |
 | `scripts/install.sh`, `scripts/install.ps1` | The checksum-verifying installers attached to each release |
 | `scripts/release/` | Builds the binaries and Linux packages, stages the images, resolves the tag and smoke-tests a build |
 | `tests/` | Install script and release policy tests, and the Node Core stand-in used by the smoke test |
 
-The Go tests run against a local Core stand-in and receiver over real sockets and cover the contract, lease expiry, authentication failures, `5xx` backoff, connections dropped mid-claim and mid-acknowledgement, reconnects and graceful shutdown.
+The Go tests run against a local Core stand-in and receiver over real sockets and cover the contract, push and parallel delivery, lease expiry, authentication failures, `5xx` backoff, silent and dropped tunnels, connections dropped mid-line and mid-acknowledgement, reconnects and graceful shutdown.
 
 Read the [contribution guidelines](https://github.com/payloadbay/.github/blob/master/CONTRIBUTING.md) before starting non-trivial work, and report suspected vulnerabilities through the [private security policy process](https://github.com/payloadbay/.github/security/policy).
 

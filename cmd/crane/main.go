@@ -47,8 +47,8 @@ func run(args []string) int {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-signals
-		// The first signal drains the delivery in flight; a second one exits at once.
-		fmt.Println("Crane stopping after the delivery in flight.")
+		// The first signal drains the deliveries in flight; a second one exits at once.
+		fmt.Println("Crane stopping after the deliveries in flight.")
 		cancel()
 		<-signals
 		os.Exit(130)

@@ -79,7 +79,7 @@ func TestCL03WithoutAConfigurationTheCraneExits1(t *testing.T) {
 	}
 }
 
-// fakeCore hands out count deliveries, then idles; claimStatus replaces every claim answer when set.
+// fakeCore pushes count deliveries down the tunnel, then keeps it open; claimStatus replaces the connect answer when set.
 type fakeCore struct {
 	mu       sync.Mutex
 	handed   int
@@ -108,20 +108,22 @@ func newFakeCore(t *testing.T, count int, claimStatus int, receiverDelay time.Du
 			w.WriteHeader(401)
 			return
 		}
-		if r.URL.Path == "/api/v1/crane/claim" {
-			f.mu.Lock()
-			defer f.mu.Unlock()
+		if r.URL.Path == "/api/v1/crane/connect" {
 			if claimStatus != 0 {
 				w.WriteHeader(claimStatus)
 				return
 			}
-			if f.handed >= count {
-				w.WriteHeader(204)
-				return
+			w.WriteHeader(200)
+			_, _ = io.WriteString(w, `{"type":"hello","heartbeatMs":1000}`+"\n")
+			f.mu.Lock()
+			for f.handed < count {
+				f.handed++
+				body, _ := json.Marshal(map[string]any{"type": "http", "id": fmt.Sprintf("00000000-0000-4000-8000-%012d", f.handed), "idempotencyKey": strings.Repeat("b", 64), "leaseToken": "synthetic-durable-lease-token", "leaseExpiresAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "method": "POST", "bodyBase64": base64.StdEncoding.EncodeToString([]byte("hello")), "headers": map[string]any{}})
+				_, _ = w.Write(append(body, '\n'))
 			}
-			f.handed++
-			body, _ := json.Marshal(map[string]any{"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", f.handed), "idempotencyKey": strings.Repeat("b", 64), "leaseToken": "synthetic-durable-lease-token", "leaseExpiresAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), "method": "POST", "bodyBase64": base64.StdEncoding.EncodeToString([]byte("hello")), "headers": map[string]any{}})
-			_, _ = w.Write(body)
+			f.mu.Unlock()
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 			return
 		}
 		_, _ = io.ReadAll(r.Body)
@@ -136,7 +138,7 @@ func newFakeCore(t *testing.T, count int, claimStatus int, receiverDelay time.Du
 }
 
 func (f *fakeCore) env(extra ...string) []string {
-	return append([]string{"PAYLOADBAY_URL=" + f.server.URL, "PAYLOADBAY_CRANE_TARGET=" + f.receiver.URL + "/hook", "PAYLOADBAY_CRANE_TOKEN=" + token, "PAYLOADBAY_CRANE_POLL_INTERVAL_MS=250"}, extra...)
+	return append([]string{"PAYLOADBAY_URL=" + f.server.URL, "PAYLOADBAY_CRANE_TARGET=" + f.receiver.URL + "/hook", "PAYLOADBAY_CRANE_TOKEN=" + token, "PAYLOADBAY_CRANE_RETRY_INTERVAL_MS=250"}, extra...)
 }
 
 func (f *fakeCore) counts() (int, int) {

@@ -1,5 +1,5 @@
-// Package agent is the Payload Bay Crane: it claims queued webhook deliveries from Payload Bay over outbound HTTPS,
-// replays each one to a private local receiver and reports the receiver's answer back.
+// Package agent is the Payload Bay Crane: it keeps a permanent outbound HTTPS tunnel to Payload Bay, replays every
+// webhook delivery pushed down it to a private local receiver and reports the receiver's answer back.
 package agent
 
 import (
@@ -24,13 +24,13 @@ const (
 
 // Config is the validated environment of one Crane.
 type Config struct {
-	Server       string // Core origin, such as https://payloadbay.example
-	Target       string // the private receiver URL
-	Token        string
-	Timeout      time.Duration // longest wait for the receiver
-	PollInterval time.Duration // pause between idle polls
-	MaxBackoff   time.Duration // cap on the reconnect backoff
-	Grace        time.Duration // how long a delivery in flight may finish after a stop
+	Server        string // Core origin, such as https://payloadbay.example
+	Target        string // the private receiver URL
+	Token         string
+	Timeout       time.Duration // longest wait for the receiver
+	RetryInterval time.Duration // first reconnect backoff after the tunnel drops
+	MaxBackoff    time.Duration // cap on the reconnect backoff
+	Grace         time.Duration // how long a delivery in flight may finish after a stop
 }
 
 var digits = regexp.MustCompile(`^[0-9]+$`)
@@ -72,7 +72,7 @@ func Configuration(lookup func(string) (string, bool)) (Config, error) {
 		fallback, minimum, maximum int
 	}{
 		{"PAYLOADBAY_CRANE_TIMEOUT_MS", &config.Timeout, 15000, 1000, 60000},
-		{"PAYLOADBAY_CRANE_POLL_INTERVAL_MS", &config.PollInterval, 2000, 250, 10000},
+		{"PAYLOADBAY_CRANE_RETRY_INTERVAL_MS", &config.RetryInterval, 1000, 250, 10000},
 		{"PAYLOADBAY_CRANE_MAX_BACKOFF_MS", &config.MaxBackoff, 10000, 1000, 10000},
 		{"PAYLOADBAY_CRANE_GRACE_MS", &config.Grace, 10000, 0, 120000},
 	} {
