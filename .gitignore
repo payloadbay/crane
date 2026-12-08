@@ -5,3 +5,4 @@ node_modules/
 dist/
 package-dist/
 coverage.out
+.nfpm/

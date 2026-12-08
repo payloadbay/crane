@@ -9,9 +9,12 @@ set -euo pipefail
 dist="${1:?the directory with the release binaries is required}"
 version="${VERSION:?VERSION is required, for example VERSION=0.1.0-alpha.2}"
 
+trap 'rm -rf .nfpm' EXIT
 for pair in amd64:x64 arm64:arm64; do
+  rm -rf .nfpm && mkdir .nfpm
+  cp "${dist}/crane-linux-${pair#*:}" .nfpm/crane
   for packager in deb rpm; do
-    VERSION="$version" NFPM_ARCH="${pair%%:*}" BINARY="${dist}/crane-linux-${pair#*:}" \
+    VERSION="$version" NFPM_ARCH="${pair%%:*}" \
       nfpm package --config deploy/nfpm.yaml --packager "$packager" --target "${dist}/" > /dev/null
   done
 done

@@ -1,5 +1,6 @@
-# Linux packages (.deb and .rpm) of the release binary, built by scripts/release/build-binaries.sh with nfpm.
-# VERSION, NFPM_ARCH and BINARY come from the environment. A prerelease such as 0.1.0-alpha.1 becomes 0.1.0~alpha.1, so
+# Linux packages (.deb and .rpm) of the release binary, built by scripts/release/build-packages.sh with nfpm.
+# VERSION and NFPM_ARCH come from the environment; nfpm does not expand variables in contents, so the script stages the
+# binary for each architecture at .nfpm/crane first. A prerelease such as 0.1.0-alpha.1 becomes 0.1.0~alpha.1, so
 # package managers sort it before 0.1.0.
 name: payloadbay-crane
 arch: ${NFPM_ARCH}
@@ -16,7 +17,7 @@ vendor: Payload Bay
 homepage: https://github.com/payloadbay/crane
 license: AGPL-3.0-only
 contents:
-  - src: ${BINARY}
+  - src: .nfpm/crane
     dst: /usr/bin/crane
     file_info:
       mode: 0755
