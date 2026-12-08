@@ -50,7 +50,7 @@ body:
         - Provider integration
         - Routing or delivery
         - Retries, replay, or recovery
-        - Runner connectivity or delivery
+        - Crane connectivity or delivery
         - Dashboard or user interface
         - API or SDK
         - Storage or database
@@ -167,7 +167,7 @@ body:
           required: true
         - label: This request is concrete enough for issue-based review rather than an early discussion.
           required: true
-        - label: This request is within Payload Bay's webhook ingestion, delivery, inspection, reliability, security, runner, or operational scope.
+        - label: This request is within Payload Bay's webhook ingestion, delivery, inspection, reliability, security, crane, or operational scope.
           required: true
         - label: This is not a support request or security vulnerability report.
           required: true

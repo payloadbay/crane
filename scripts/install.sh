@@ -1,13 +1,15 @@
 #!/bin/sh
-# Install the standalone Payload Bay Runner binary from a GitHub Release, verifying its checksum first.
+# Install the standalone Payload Bay Crane binary from a GitHub Release, verifying its checksum first.
 #
-# Usage: install.sh --version <vX.Y.Z[-alpha.N]|latest> [--dir <directory>] [--repo <owner/name>]
+# Usage: install.sh --version <vX.Y.Z[-alpha.N]|latest> [--dir <directory>] [--name <file name>] [--repo <owner/name>]
 #                   [--dry-run] [--verify-attestation] [--help]
 #
 #   --version  Required. A release tag such as v0.1.0-alpha.1, or "latest" for the newest STABLE release.
 #              Prereleases are never picked implicitly: name them.
-#   --dir      Where to install payloadbay-runner (default /usr/local/bin). It must exist and be writable by the
+#   --dir      Where to install crane (default /usr/local/bin). It must exist and be writable by the
 #              current user; the script never uses sudo.
+#   --name     The installed file name (default crane). Use another one, such as payloadbay-crane, when a
+#              different crane is already on PATH (Google's container registry tool has the same name).
 #   --repo     The GitHub repository to download from (default payloadbay/runner).
 #   --dry-run  Print what would be downloaded and installed, then stop. Nothing is downloaded except, for
 #              "--version latest", the lookup of the newest stable tag.
@@ -21,7 +23,7 @@
 # 0755. The only downloaded file it ever executes is the installed binary, once, with --version.
 #
 # Needs: sh, curl or wget, sha256sum or shasum or openssl, uname, mktemp, awk, sed, grep, chmod, cp, mv.
-# Windows is not supported by this script: download payloadbay-runner-windows-x64.exe from the release page.
+# Windows is not supported by this script: download crane-windows-x64.exe from the release page.
 #
 # Test-only overrides (never needed in normal use): PAYLOADBAY_INSTALL_BASE_URL replaces the release download
 # prefix and PAYLOADBAY_INSTALL_API_URL replaces the "latest release" lookup URL. Each is honoured ONLY when it
@@ -31,10 +33,11 @@ set -eu
 
 DEFAULT_REPO='payloadbay/runner'
 DEFAULT_DIR='/usr/local/bin'
-BIN_NAME='payloadbay-runner'
+BIN_NAME='crane'
 TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$'
 STABLE_TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+$'
 REPO_REGEX='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+NAME_REGEX='^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$'
 LOCAL_URL_REGEX='^http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9._/-]*)?$'
 
 say() { printf '%s\n' "$*"; }
@@ -46,10 +49,11 @@ die() {
 
 usage() {
   cat <<'USAGE'
-Usage: install.sh --version <vX.Y.Z[-alpha.N] | latest> [--dir DIR] [--repo OWNER/NAME] [--dry-run] [--verify-attestation]
+Usage: install.sh --version <vX.Y.Z[-alpha.N] | latest> [--dir DIR] [--name NAME] [--repo OWNER/NAME] [--dry-run] [--verify-attestation]
 
   --version  Required. A release tag (for example v0.1.0-alpha.1) or "latest" (newest stable release only).
   --dir      Install directory (default /usr/local/bin). Must exist and be writable; no sudo is used.
+  --name     Installed file name (default crane), for when another crane is already on PATH.
   --repo     GitHub repository to download from (default payloadbay/runner).
   --dry-run  Show what would be installed without downloading or installing anything.
   --verify-attestation
@@ -70,6 +74,7 @@ have() { command -v "$1" > /dev/null 2>&1; }
 
 version=''
 dir="$DEFAULT_DIR"
+name="$BIN_NAME"
 repo="$DEFAULT_REPO"
 dry_run=0
 verify_attestation=0
@@ -92,6 +97,15 @@ while [ "$#" -gt 0 ]; do
       ;;
     --dir=*)
       dir=${1#--dir=}
+      shift
+      ;;
+    --name)
+      [ "$#" -ge 2 ] || die '--name needs a value'
+      name=$2
+      shift 2
+      ;;
+    --name=*)
+      name=${1#--name=}
       shift
       ;;
     --repo)
@@ -127,6 +141,7 @@ done
   die 'a version is required: pass --version <tag> (for example v0.1.0-alpha.1) or --version latest'
 }
 [ -n "$dir" ] || die '--dir must not be empty'
+matches "$NAME_REGEX" "$name" || die "--name must be a plain file name of letters, digits, dots, dashes or underscores (got: $name)"
 matches "$REPO_REGEX" "$repo" || die "--repo must look like owner/name (got: $repo)"
 case ${repo%%/*} in . | ..) die "--repo must look like owner/name (got: $repo)" ;; esac
 case ${repo#*/} in . | ..) die "--repo must look like owner/name (got: $repo)" ;; esac
@@ -162,7 +177,7 @@ case $os_name in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
   MINGW* | MSYS* | CYGWIN* | Windows_NT)
-    die "Windows is not supported by this script. Download payloadbay-runner-windows-x64.exe and SHA256SUMS from https://github.com/${repo}/releases and verify the checksum yourself."
+    die "Windows is not supported by this script. Download crane-windows-x64.exe and SHA256SUMS from https://github.com/${repo}/releases and verify the checksum yourself."
     ;;
   *) die "unsupported operating system: $os_name (supported: Linux, macOS)" ;;
 esac
@@ -239,7 +254,7 @@ else
   tag=$version
 fi
 
-target="${dir}/${BIN_NAME}"
+target="${dir}/${name}"
 asset_url="${base_url}/${tag}/${asset}"
 sums_url="${base_url}/${tag}/SHA256SUMS"
 
@@ -271,7 +286,7 @@ if [ -z "$tmp" ]; then
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/payloadbay-install.XXXXXX") || die 'could not create a temporary directory'
 fi
 
-say "Installing ${BIN_NAME} ${tag} (${asset})"
+say "Installing ${name} ${tag} (${asset})"
 fetch "$sums_url" "$tmp/SHA256SUMS" || die "could not download ${sums_url}"
 fetch "$asset_url" "$tmp/$asset" || die "could not download ${asset_url} (is there a ${asset} build for ${tag}?)"
 
@@ -295,7 +310,7 @@ if [ "$verify_attestation" = 1 ]; then
 fi
 
 # Install atomically: stage next to the target (same filesystem), set the mode, then rename over it.
-stage=$(mktemp "${dir}/.${BIN_NAME}.XXXXXX") || die "could not create a file in ${dir}"
+stage=$(mktemp "${dir}/.${name}.XXXXXX") || die "could not create a file in ${dir}"
 cp "$tmp/$asset" "$stage"
 chmod 0755 "$stage"
 mv -f "$stage" "$target"
@@ -304,7 +319,7 @@ say "Installed ${target}"
 
 # The only thing this script ever runs from the download.
 if installed_version=$("$target" --version 2>&1); then
-  say "${BIN_NAME} ${installed_version}"
+  say "${name} ${installed_version}"
 else
   if [ "$libc" = 'musl' ]; then
     warn 'hint: the musl binary needs libstdc++ and libgcc at run time; on Alpine run: apk add --no-cache libstdc++ libgcc'

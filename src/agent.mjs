@@ -4,22 +4,22 @@ const maximumBody = 1048576;
 
 export function configuration(environment) {
 	const server = new URL(environment.PAYLOADBAY_URL);
-	const target = new URL(environment.PAYLOADBAY_RUNNER_TARGET);
+	const target = new URL(environment.PAYLOADBAY_CRANE_TARGET);
 	if (server.protocol !== "https:" && !(server.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(server.hostname))) throw Error("server_https_required");
 	if (!["http:", "https:"].includes(target.protocol)) throw Error("target_http_required");
 	for (const url of [server, target]) if (url.username || url.password || url.hash) throw Error("url_credentials_or_fragment_not_allowed");
 	if (server.pathname !== "/" || server.search) throw Error("server_origin_required");
-	const token = environment.PAYLOADBAY_RUNNER_TOKEN;
-	if (!token || token.length < 32 || token.length > 4096 || /[\r\n]/.test(token)) throw Error("runner_token_required");
+	const token = environment.PAYLOADBAY_CRANE_TOKEN;
+	if (!token || token.length < 32 || token.length > 4096 || /[\r\n]/.test(token)) throw Error("crane_token_required");
 
 	return {
 		server: server.origin,
 		target: target.href,
 		token,
-		timeoutMs: integer(environment, "PAYLOADBAY_RUNNER_TIMEOUT_MS", 15000, 1000, 60000),
-		pollIntervalMs: integer(environment, "PAYLOADBAY_RUNNER_POLL_INTERVAL_MS", 2000, 250, 10000),
-		maxBackoffMs: integer(environment, "PAYLOADBAY_RUNNER_MAX_BACKOFF_MS", 10000, 1000, 10000),
-		graceMs: integer(environment, "PAYLOADBAY_RUNNER_GRACE_MS", 10000, 0, 120000),
+		timeoutMs: integer(environment, "PAYLOADBAY_CRANE_TIMEOUT_MS", 15000, 1000, 60000),
+		pollIntervalMs: integer(environment, "PAYLOADBAY_CRANE_POLL_INTERVAL_MS", 2000, 250, 10000),
+		maxBackoffMs: integer(environment, "PAYLOADBAY_CRANE_MAX_BACKOFF_MS", 10000, 1000, 10000),
+		graceMs: integer(environment, "PAYLOADBAY_CRANE_GRACE_MS", 10000, 0, 120000),
 	};
 }
 
@@ -77,9 +77,9 @@ function deliveryEnvelope(input) {
 
 export async function runOnce(config, signal = new AbortController().signal) {
 	const transportSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
-	const claim = await fetch(config.server + "/api/v1/runner/claim", { method: "POST", headers: { authorization: "Bearer " + config.token }, redirect: "error", signal: transportSignal });
+	const claim = await fetch(config.server + "/api/v1/crane/claim", { method: "POST", headers: { authorization: "Bearer " + config.token }, redirect: "error", signal: transportSignal });
 	if (claim.status === 204) return { state: "idle" };
-	if (claim.status === 401 || claim.status === 403) throw Error("runner_authorization_denied");
+	if (claim.status === 401 || claim.status === 403) throw Error("crane_authorization_denied");
 	if (!claim.ok) throw Error("claim_unavailable");
 	const envelope = JSON.parse((await boundedBody(claim, 1500000, transportSignal)).toString("utf8"));
 	let delivery;
@@ -106,7 +106,7 @@ export async function runOnce(config, signal = new AbortController().signal) {
 }
 
 /**
- * A delivery the Runner will not hand to the receiver (malformed, oversized, expired lease) is reported as
+ * A delivery the Crane will not hand to the receiver (malformed, oversized, expired lease) is reported as
  * local_delivery_failed within its lease, so Core fails over at once instead of waiting for the lease to expire.
  * Only possible when the envelope carries a usable id and lease token; best effort, never throws.
  */
@@ -137,7 +137,7 @@ function pauseFor(ms, signal) {
  * throws when the lease ran out while Core stayed unreachable, or on a rejected credential.
  */
 async function acknowledge(config, delivery, result, signal) {
-	const url = config.server + "/api/v1/runner/deliveries/" + encodeURIComponent(delivery.id) + "/complete";
+	const url = config.server + "/api/v1/crane/deliveries/" + encodeURIComponent(delivery.id) + "/complete";
 	const body = JSON.stringify({ leaseToken: delivery.leaseToken, result });
 	for (let attempt = 1; ; attempt++) {
 		const left = delivery.deadline - Date.now();
@@ -146,10 +146,10 @@ async function acknowledge(config, delivery, result, signal) {
 			const ack = await fetch(url, { method: "POST", headers: { authorization: "Bearer " + config.token, "content-type": "application/json" }, body, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(Math.min(10000, left))]) });
 			await ack.body?.cancel();
 			if (ack.ok) return "committed";
-			if (ack.status === 401 || ack.status === 403) throw Error("runner_authorization_denied");
+			if (ack.status === 401 || ack.status === 403) throw Error("crane_authorization_denied");
 			if (ack.status < 500 && !retryable.has(ack.status)) return "lease_lost";
 		} catch (error) {
-			if (error.message === "runner_authorization_denied") throw error;
+			if (error.message === "crane_authorization_denied") throw error;
 			if (signal.aborted) throw Error("cancelled");
 		}
 		await pauseFor(Math.min(2000, 100 * 2 ** (attempt - 1), Math.max(0, delivery.deadline - Date.now() - 250)), signal);

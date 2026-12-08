@@ -4,11 +4,11 @@ import { runOnce } from "../src/agent.mjs";
 import { runLoop } from "../src/loop.mjs";
 import { core, receiver, settings, token, until, wait } from "./support.mjs";
 
-/** Core-side lease expiry (the lease ran out, or the execution was superseded) while the Runner is mid-delivery. */
+/** Core-side lease expiry (the lease ran out, or the execution was superseded) while the Crane is mid-delivery. */
 const expireLeases = (server) => server.state.leases.forEach((lease) => (lease.expires = 0));
 
 /** Start a contract Core and a receiver, run the body, always tear both down. */
-async function withRunner(body, { coreOptions, handler, config } = {}) {
+async function withCrane(body, { coreOptions, handler, config } = {}) {
 	const server = await core(coreOptions);
 	const local = await receiver((request, response, count) => (handler ?? ((_request, reply) => reply.writeHead(200, { "content-type": "text/plain" }).end("ok")))(request, response, count, server));
 	try {
@@ -31,7 +31,7 @@ function startLoop(config, options = {}) {
 }
 
 test("claim, deliver and acknowledge follow the Core contract end to end", async () => {
-	await withRunner(async ({ server, local, config }) => {
+	await withCrane(async ({ server, local, config }) => {
 		const delivery = server.enqueue({ method: "PUT", headers: { "content-type": "application/octet-stream", host: "evil.example" }, bodyBase64: Buffer.from([0, 255, 1]).toString("base64") });
 		assert.deepEqual(await runOnce(config), { state: "reported", deliveryId: delivery.id, status: 200 });
 		assert.equal(local.calls.length, 1);
@@ -42,12 +42,12 @@ test("claim, deliver and acknowledge follow the Core contract end to end", async
 		assert.notEqual(local.calls[0].headers.host, "evil.example");
 		assert.deepEqual(server.state.acks, [{ id: delivery.id, result: { status: 200, bodyBase64: Buffer.from("ok").toString("base64"), contentType: "text/plain" } }]);
 		assert.deepEqual(await runOnce(config), { state: "idle" });
-		assert.ok(Date.now() - server.state.seenAt < 2000, "an idle claim is what keeps the Runner connected");
+		assert.ok(Date.now() - server.state.seenAt < 2000, "an idle claim is what keeps the Crane connected");
 	});
 });
 
 test("a receiver that is down is acknowledged as local_delivery_failed", async () => {
-	await withRunner(async ({ server, local, config }) => {
+	await withCrane(async ({ server, local, config }) => {
 		await local.close();
 		const delivery = server.enqueue();
 		assert.equal((await runOnce(config)).state, "reported");
@@ -56,7 +56,7 @@ test("a receiver that is down is acknowledged as local_delivery_failed", async (
 });
 
 test("a receiver error status is reported verbatim for Core to classify", async () => {
-	await withRunner(
+	await withCrane(
 		async ({ server, config }) => {
 			server.enqueue();
 			assert.equal((await runOnce(config)).status, 429);
@@ -67,8 +67,8 @@ test("a receiver error status is reported verbatim for Core to classify", async 
 });
 
 test("a dropped connection mid-acknowledgement is retried with the identical report and recorded once", async () => {
-	await withRunner(async ({ server, local, config }) => {
-		// Core commits the report, then the connection dies before the 204 reaches the Runner.
+	await withCrane(async ({ server, local, config }) => {
+		// Core commits the report, then the connection dies before the 204 reaches the Crane.
 		for (let drops = 0; drops < 2; drops++) server.state.faults.push({ phase: "complete", run: () => "commit-then-drop" });
 		const delivery = server.enqueue();
 		assert.equal((await runOnce(config)).state, "reported");
@@ -80,7 +80,7 @@ test("a dropped connection mid-acknowledgement is retried with the identical rep
 });
 
 test("a connection lost before Core reads the acknowledgement is retried and then committed", async () => {
-	await withRunner(async ({ server, local, config }) => {
+	await withCrane(async ({ server, local, config }) => {
 		for (let drops = 0; drops < 2; drops++) server.state.faults.push({ phase: "complete", run: (request) => (request.socket.destroy(), true) });
 		server.enqueue();
 		assert.equal((await runOnce(config)).state, "reported");
@@ -90,13 +90,13 @@ test("a connection lost before Core reads the acknowledgement is retried and the
 });
 
 test("Core 5xx on the acknowledgement is retried; a 409 stale lease is final and not retried", async () => {
-	await withRunner(async ({ server, config }) => {
+	await withCrane(async ({ server, config }) => {
 		server.state.faults.push({ phase: "complete", run: (_request, response) => (response.writeHead(503).end(), true) });
 		server.enqueue();
 		assert.equal((await runOnce(config)).state, "reported");
 		assert.equal(server.state.acks.length, 1);
 	});
-	await withRunner(
+	await withCrane(
 		async ({ server, config }) => {
 			server.enqueue();
 			assert.equal((await runOnce(config)).state, "lease_lost", "the lease expired while the receiver worked");
@@ -107,7 +107,7 @@ test("Core 5xx on the acknowledgement is retried; a 409 stale lease is final and
 });
 
 test("lease expiry: the stale report is refused, the same logical delivery arrives again with the same identity and finishes", async () => {
-	await withRunner(
+	await withCrane(
 		async ({ server, local, config }) => {
 			const first = server.enqueue();
 			const events = [];
@@ -133,33 +133,33 @@ test("lease expiry: the stale report is refused, the same logical delivery arriv
 
 test("authentication failure: a wrong, revoked or malformed credential stops the loop and never reaches the receiver", async () => {
 	for (const status of [401, 403]) {
-		await withRunner(async ({ server, local, config }) => {
-			server.state.faults.push({ phase: "claim", run: (_request, response) => (response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "unauthenticated", message: "Runner authentication required", correlationId: "x" } })), true) });
+		await withCrane(async ({ server, local, config }) => {
+			server.state.faults.push({ phase: "claim", run: (_request, response) => (response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "unauthenticated", message: "Crane authentication required", correlationId: "x" } })), true) });
 			server.enqueue();
 			const loop = startLoop(config);
 			const outcome = await loop.done;
-			assert.equal(outcome.error.message, "runner_authorization_denied");
+			assert.equal(outcome.error.message, "crane_authorization_denied");
 			assert.equal(local.calls.length, 0);
 		});
 	}
-	await withRunner(async ({ server, config }) => {
+	await withCrane(async ({ server, config }) => {
 		server.enqueue();
-		const wrong = { ...config, token: "pabr_" + "f".repeat(64) };
-		await assert.rejects(runOnce(wrong), { message: "runner_authorization_denied" });
+		const wrong = { ...config, token: "pabc_" + "f".repeat(64) };
+		await assert.rejects(runOnce(wrong), { message: "crane_authorization_denied" });
 		assert.notEqual(wrong.token, token);
 	});
 });
 
-test("authentication lost during the acknowledgement stops the Runner instead of retrying forever", async () => {
-	await withRunner(async ({ server, config }) => {
+test("authentication lost during the acknowledgement stops the Crane instead of retrying forever", async () => {
+	await withCrane(async ({ server, config }) => {
 		server.state.faults.push({ phase: "complete", run: (_request, response) => (response.writeHead(401).end(), true) });
 		server.enqueue();
-		await assert.rejects(runOnce(config), { message: "runner_authorization_denied" });
+		await assert.rejects(runOnce(config), { message: "crane_authorization_denied" });
 	});
 });
 
 test("server 5xx backs off with growing, capped delays and recovers without losing the queued delivery", async () => {
-	await withRunner(async ({ server, local, config }) => {
+	await withCrane(async ({ server, local, config }) => {
 		const times = [];
 		for (let failures = 0; failures < 4; failures++) server.state.faults.push({ phase: "claim", run: (_request, response) => (times.push(Date.now()), response.writeHead(503, { "content-type": "application/json" }).end('{"error":{"code":"internal_error","message":"x","correlationId":"y"}}'), true) });
 		const delivery = server.enqueue();
@@ -175,9 +175,9 @@ test("server 5xx backs off with growing, capped delays and recovers without losi
 	});
 });
 
-test("a connection dropped mid-claim loses nothing the Runner can act on, and the Runner reconnects", async () => {
-	await withRunner(async ({ server, local, config }) => {
-		// Core leases the delivery, starts the response, then the connection dies: the Runner cannot know the lease token.
+test("a connection dropped mid-claim loses nothing the Crane can act on, and the Crane reconnects", async () => {
+	await withCrane(async ({ server, local, config }) => {
+		// Core leases the delivery, starts the response, then the connection dies: the Crane cannot know the lease token.
 		server.enqueue();
 		server.state.faults.push({ phase: "claim", run: () => "lease-then-truncate" });
 		const next = server.enqueue();
@@ -192,7 +192,7 @@ test("a connection dropped mid-claim loses nothing the Runner can act on, and th
 	});
 });
 
-test("Core going away entirely and coming back on the same address: the Runner reconnects and delivers", async () => {
+test("Core going away entirely and coming back on the same address: the Crane reconnects and delivers", async () => {
 	const server = await core();
 	const local = await receiver();
 	const port = server.port();
@@ -215,7 +215,7 @@ test("Core going away entirely and coming back on the same address: the Runner r
 });
 
 test("shutdown with a delivery in flight and a flaky acknowledgement still reports it before exiting", async () => {
-	await withRunner(
+	await withCrane(
 		async ({ server, local, config }) => {
 			server.state.faults.push({ phase: "complete", run: (request) => (request.socket.destroy(), true) });
 			const delivery = server.enqueue();
@@ -237,8 +237,8 @@ test("shutdown with a delivery in flight and a flaky acknowledgement still repor
 	);
 });
 
-test("shutdown: queued deliveries are not claimed once stopping, and an idle Runner exits promptly", async () => {
-	await withRunner(
+test("shutdown: queued deliveries are not claimed once stopping, and an idle Crane exits promptly", async () => {
+	await withCrane(
 		async ({ server, local, config }) => {
 			server.enqueue();
 			server.enqueue();
@@ -247,11 +247,11 @@ test("shutdown: queued deliveries are not claimed once stopping, and an idle Run
 			loop.stop();
 			assert.ok((await loop.done).ok);
 			assert.equal(server.state.acks.length, 1);
-			assert.equal(server.state.queue.length, 1, "the second delivery stays queued for another Runner");
+			assert.equal(server.state.queue.length, 1, "the second delivery stays queued for another Crane");
 		},
 		{ handler: async (_request, response) => (await wait(300), response.writeHead(200).end("ok")) },
 	);
-	await withRunner(async ({ config }) => {
+	await withCrane(async ({ config }) => {
 		const loop = startLoop(config);
 		await wait(400);
 		const started = Date.now();
@@ -271,7 +271,7 @@ test("invalid and oversized deliveries are acknowledged as local_delivery_failed
 		{ idempotencyKey: "short" },
 	];
 	for (const invalid of cases) {
-		await withRunner(async ({ server, local, config }) => {
+		await withCrane(async ({ server, local, config }) => {
 			const delivery = server.enqueue(invalid);
 			await assert.rejects(runOnce(config));
 			assert.equal(local.calls.length, 0);
@@ -281,7 +281,7 @@ test("invalid and oversized deliveries are acknowledged as local_delivery_failed
 });
 
 test("the loop fails an invalid delivery fast, keeps running and delivers the next one", async () => {
-	await withRunner(async ({ server, local, config }) => {
+	await withCrane(async ({ server, local, config }) => {
 		const bad = server.enqueue({ method: "CONNECT" });
 		const good = server.enqueue();
 		const loop = startLoop(config);
@@ -294,7 +294,7 @@ test("the loop fails an invalid delivery fast, keeps running and delivers the ne
 });
 
 test("an envelope without a usable lease cannot be acknowledged and is only dropped", async () => {
-	await withRunner(async ({ server, local, config }) => {
+	await withCrane(async ({ server, local, config }) => {
 		server.state.faults.push({ phase: "claim", run: (_request, response) => (response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "not-a-uuid", method: "POST" })), true) });
 		await assert.rejects(runOnce(config), { message: "invalid_delivery" });
 		assert.equal(server.state.acks.length, 0);

@@ -3,16 +3,16 @@ import { once } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { configuration } from "../src/agent.mjs";
 
-export const token = "pabr_" + "0123456789abcdef".repeat(4);
+export const token = "pabc_" + "0123456789abcdef".repeat(4);
 export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const errorBody = (code, message) => JSON.stringify({ error: { code, message, correlationId: randomUUID() } });
 
 /**
- * A local stand-in for the Core Runner transport (payloadbay/payloadbay packages/domain/src/runner.ts and the two
- * /api/v1/runner routes), spoken over a real HTTP socket:
+ * A local stand-in for the Core Crane transport (payloadbay/payloadbay packages/domain/src/crane.ts and the two
+ * /api/v1/crane routes), spoken over a real HTTP socket:
  *
- * - bearer `pabr_` + 64 hex only, otherwise 401 with the `{ error: { code, message, correlationId } }` envelope;
+ * - bearer `pabc_` + 64 hex only, otherwise 401 with the `{ error: { code, message, correlationId } }` envelope;
  * - claim: 204 when idle, otherwise 200 with the delivery and a fresh single-use lease; a claimed delivery is never
  *   handed out again, its lease just expires;
  * - complete: 204 for a live lease; an identical repeat is accepted, a different report is 409 delivery_result_changed,
@@ -44,7 +44,7 @@ export async function core({ leaseMs = 30000, port = 0 } = {}) {
 			if (outcome === true) return;
 			dropAfter = outcome === "commit-then-drop" || outcome === "lease-then-truncate";
 		}
-		if (request.method !== "POST" || request.headers.authorization !== "Bearer " + token) return send(401, errorBody("unauthenticated", "Runner authentication required"));
+		if (request.method !== "POST" || request.headers.authorization !== "Bearer " + token) return send(401, errorBody("unauthenticated", "Crane authentication required"));
 		state.seenAt = Date.now();
 		if (phase === "claim") {
 			state.claims++;
@@ -63,7 +63,7 @@ export async function core({ leaseMs = 30000, port = 0 } = {}) {
 
 			return response.socket.destroy();
 		}
-		const id = /^\/api\/v1\/runner\/deliveries\/([0-9a-f-]{36})\/complete$/.exec(request.url)?.[1];
+		const id = /^\/api\/v1\/crane\/deliveries\/([0-9a-f-]{36})\/complete$/.exec(request.url)?.[1];
 		let input;
 		try {
 			input = JSON.parse(text);
@@ -92,7 +92,7 @@ export async function core({ leaseMs = 30000, port = 0 } = {}) {
 	return { state, enqueue, port: () => server.address().port, close, reopen: (listenPort) => open(listenPort), server };
 }
 
-/** A private receiver the Runner delivers to. `handler` may delay or fail; every request is recorded. */
+/** A private receiver the Crane delivers to. `handler` may delay or fail; every request is recorded. */
 export async function receiver(handler = (_request, response) => response.writeHead(200, { "content-type": "text/plain" }).end("ok")) {
 	const calls = [];
 	const server = createServer(async (request, response) => {
@@ -115,7 +115,7 @@ export async function receiver(handler = (_request, response) => response.writeH
 }
 
 export function settings(corePort, receiverPort, extra = {}) {
-	return configuration({ PAYLOADBAY_URL: "http://127.0.0.1:" + corePort, PAYLOADBAY_RUNNER_TARGET: "http://127.0.0.1:" + receiverPort + "/webhook", PAYLOADBAY_RUNNER_TOKEN: token, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "250", PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "1000", ...extra });
+	return configuration({ PAYLOADBAY_URL: "http://127.0.0.1:" + corePort, PAYLOADBAY_CRANE_TARGET: "http://127.0.0.1:" + receiverPort + "/webhook", PAYLOADBAY_CRANE_TOKEN: token, PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "250", PAYLOADBAY_CRANE_MAX_BACKOFF_MS: "1000", ...extra });
 }
 
 export async function until(condition, timeout = 8000) {

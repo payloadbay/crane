@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { configuration } from "../src/agent.mjs";
 import { backoff, runLoop } from "../src/loop.mjs";
 
-const token = "synthetic-runner-token-32-characters";
+const token = "synthetic-crane-token-32-characters";
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -25,7 +25,7 @@ async function fixture(run, { count = 1, receiverDelay = 0, claimStatus = 200 } 
 		assert.equal(request.headers.authorization, "Bearer " + token);
 		const parts = [];
 		for await (const chunk of request) parts.push(chunk);
-		if (request.url === "/api/v1/runner/claim") {
+		if (request.url === "/api/v1/crane/claim") {
 			state.claims++;
 			if (claimStatus !== 200) return response.writeHead(claimStatus).end();
 			if (state.handed >= count) return response.writeHead(204).end();
@@ -40,7 +40,7 @@ async function fixture(run, { count = 1, receiverDelay = 0, claimStatus = 200 } 
 	receiver.listen(0, "127.0.0.1");
 	core.listen(0, "127.0.0.1");
 	await Promise.all([once(receiver, "listening"), once(core, "listening")]);
-	const environment = { PAYLOADBAY_URL: "http://127.0.0.1:" + core.address().port, PAYLOADBAY_RUNNER_TARGET: "http://127.0.0.1:" + receiver.address().port + "/hook", PAYLOADBAY_RUNNER_TOKEN: token, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "250" };
+	const environment = { PAYLOADBAY_URL: "http://127.0.0.1:" + core.address().port, PAYLOADBAY_CRANE_TARGET: "http://127.0.0.1:" + receiver.address().port + "/hook", PAYLOADBAY_CRANE_TOKEN: token, PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "250" };
 	try {
 		await run({ environment, config: configuration(environment), state });
 	} finally {
@@ -50,7 +50,7 @@ async function fixture(run, { count = 1, receiverDelay = 0, claimStatus = 200 } 
 }
 
 test("configuration defaults and bounds the loop settings", () => {
-	const env = { PAYLOADBAY_URL: "https://payloadbay.example", PAYLOADBAY_RUNNER_TARGET: "http://localhost:3000/hook", PAYLOADBAY_RUNNER_TOKEN: token };
+	const env = { PAYLOADBAY_URL: "https://payloadbay.example", PAYLOADBAY_CRANE_TARGET: "http://localhost:3000/hook", PAYLOADBAY_CRANE_TOKEN: token };
 	assert.deepEqual(
 		{ ...configuration(env), server: undefined, target: undefined, token: undefined },
 		{
@@ -63,9 +63,9 @@ test("configuration defaults and bounds the loop settings", () => {
 			graceMs: 10000,
 		},
 	);
-	assert.equal(configuration({ ...env, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "500" }).pollIntervalMs, 500);
-	assert.equal(configuration({ ...env, PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "10000", PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "10000" }).pollIntervalMs, 10000);
-	for (const bad of [{ PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "10" }, { PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "10001" }, { PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "60000" }, { PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "10001" }, { PAYLOADBAY_RUNNER_TIMEOUT_MS: "abc" }, { PAYLOADBAY_RUNNER_MAX_BACKOFF_MS: "-1" }, { PAYLOADBAY_RUNNER_GRACE_MS: "999999999" }, { PAYLOADBAY_RUNNER_TIMEOUT_MS: "1.5e3" }]) assert.throws(() => configuration({ ...env, ...bad }), /out_of_range/);
+	assert.equal(configuration({ ...env, PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "500" }).pollIntervalMs, 500);
+	assert.equal(configuration({ ...env, PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "10000", PAYLOADBAY_CRANE_MAX_BACKOFF_MS: "10000" }).pollIntervalMs, 10000);
+	for (const bad of [{ PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "10" }, { PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "10001" }, { PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "60000" }, { PAYLOADBAY_CRANE_MAX_BACKOFF_MS: "10001" }, { PAYLOADBAY_CRANE_TIMEOUT_MS: "abc" }, { PAYLOADBAY_CRANE_MAX_BACKOFF_MS: "-1" }, { PAYLOADBAY_CRANE_GRACE_MS: "999999999" }, { PAYLOADBAY_CRANE_TIMEOUT_MS: "1.5e3" }]) assert.throws(() => configuration({ ...env, ...bad }), /out_of_range/);
 });
 
 test("backoff grows exponentially, is jittered and never exceeds the cap", () => {
@@ -88,7 +88,7 @@ test("the loop drains queued deliveries without pausing, then keeps polling whil
 			assert.equal(state.reports.length, 3);
 			assert.equal(state.received, 3);
 			assert.deepEqual(events.filter((event) => event === "delivery_reported").length, 3);
-			assert.ok(state.claims >= 5, "idle polling keeps the Runner connected");
+			assert.ok(state.claims >= 5, "idle polling keeps the Crane connected");
 		},
 		{ count: 3 },
 	);
@@ -117,7 +117,7 @@ test("the loop reconnects with backoff after transport failures and recovers", a
 test("a rejected credential ends the loop instead of retrying", async () => {
 	await fixture(
 		async ({ config, state }) => {
-			await assert.rejects(runLoop(config, new AbortController().signal), { message: "runner_authorization_denied" });
+			await assert.rejects(runLoop(config, new AbortController().signal), { message: "crane_authorization_denied" });
 			assert.equal(state.claims, 1);
 		},
 		{ claimStatus: 403 },
@@ -186,15 +186,15 @@ test("the command line delivers, drains on SIGTERM and exits cleanly; a second s
 			child.kill("SIGTERM");
 			const [code] = await once(child, "exit");
 			assert.equal(code, 0);
-			assert.match(output, /Runner stopping/);
-			assert.match(output, /Runner stopped\./);
-			assert.ok(!output.includes(token) && !output.includes(environment.PAYLOADBAY_RUNNER_TARGET), "logs never carry credentials or the local URL");
+			assert.match(output, /Crane stopping/);
+			assert.match(output, /Crane stopped\./);
+			assert.ok(!output.includes(token) && !output.includes(environment.PAYLOADBAY_CRANE_TARGET), "logs never carry credentials or the local URL");
 		},
 		{ count: 1 },
 	);
 	await fixture(
 		async ({ environment, state }) => {
-			const child = spawn(process.execPath, [cli], { env: { ...process.env, ...environment, PAYLOADBAY_RUNNER_GRACE_MS: "60000" }, stdio: "ignore" });
+			const child = spawn(process.execPath, [cli], { env: { ...process.env, ...environment, PAYLOADBAY_CRANE_GRACE_MS: "60000" }, stdio: "ignore" });
 			while (!state.received) await wait(20);
 			child.kill("SIGTERM");
 			await wait(100);

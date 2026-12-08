@@ -17,12 +17,12 @@ test("--help documents the environment-only configuration and exits 0 without a 
 	for (const flag of ["--help", "-h"]) {
 		const result = cli(flag);
 		assert.equal(result.status, 0);
-		assert.match(result.stdout, /PAYLOADBAY_URL, PAYLOADBAY_RUNNER_TARGET and PAYLOADBAY_RUNNER_TOKEN/);
-		assert.doesNotMatch(result.stdout, /pabr_/);
+		assert.match(result.stdout, /PAYLOADBAY_URL, PAYLOADBAY_CRANE_TARGET and PAYLOADBAY_CRANE_TOKEN/);
+		assert.doesNotMatch(result.stdout, /pabc_/);
 	}
 });
 
-test("without a configuration the Runner exits 1 and prints neither a token nor a target", () => {
+test("without a configuration the Crane exits 1 and prints neither a token nor a target", () => {
 	const result = cli();
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /Check configuration/);

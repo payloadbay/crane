@@ -9,7 +9,7 @@ export function backoff(attempt, base, maximum, random = Math.random) {
 const pause = (ms, signal) => delay(ms, undefined, { signal }).catch(() => {});
 
 /**
- * Poll Core until `stop` fires. Polling is the connection: every claim, idle or not, tells Core this Runner is
+ * Poll Core until `stop` fires. Polling is the connection: every claim, idle or not, tells Core this Crane is
  * connected, so an idle result waits `pollIntervalMs` and a failure backs off before trying again.
  *
  * Stopping is graceful. `stop` ends the loop after the delivery in flight (if any) has been reported; if that
@@ -37,7 +37,7 @@ export async function runLoop(config, stop, { log = () => {}, run = runOnce, sle
 					wait = 0;
 				}
 			} catch (error) {
-				if (error.message === "runner_authorization_denied") throw error;
+				if (error.message === "crane_authorization_denied") throw error;
 				if (hard.signal.aborted) break;
 				failures++;
 				wait = backoff(failures, config.pollIntervalMs, config.maxBackoffMs);

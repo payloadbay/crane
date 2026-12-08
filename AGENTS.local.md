@@ -1,6 +1,6 @@
-# Runner guidance
+# Crane guidance
 
-Runner is an outbound-only private receiver agent, separate from Core and its
+Crane is an outbound-only private receiver agent, separate from Core and its
 release boundary. Track the initial work in payloadbay/payloadbay#18. Never
 claim Core compatibility without the real Core/agent acceptance test.
 

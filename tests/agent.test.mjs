@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { configuration, runOnce } from "../src/agent.mjs";
 
-const token = "synthetic-runner-token-32-characters";
+const token = "synthetic-crane-token-32-characters";
 const bytes = Buffer.from([0, 255, 42, 10]);
 
 async function fixture(run, options = {}) {
@@ -23,12 +23,12 @@ async function fixture(run, options = {}) {
 	});
 	const server = createServer(async (request, response) => {
 		assert.equal(request.headers.authorization, "Bearer " + token);
-		if (request.url === "/api/v1/runner/claim") {
+		if (request.url === "/api/v1/crane/claim") {
 			if (options.idle) return response.writeHead(204).end();
 			if (options.denied) return response.writeHead(403).end();
 			return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(envelope));
 		}
-		assert.equal(request.url, "/api/v1/runner/deliveries/" + envelope.id + "/complete");
+		assert.equal(request.url, "/api/v1/crane/deliveries/" + envelope.id + "/complete");
 		const parts = [];
 		for await (const chunk of request) parts.push(chunk);
 		reports.push(JSON.parse(Buffer.concat(parts).toString()));
@@ -38,7 +38,7 @@ async function fixture(run, options = {}) {
 	receiver.listen(0, "127.0.0.1");
 	server.listen(0, "127.0.0.1");
 	await Promise.all([once(receiver, "listening"), once(server, "listening")]);
-	const config = configuration({ PAYLOADBAY_URL: "http://127.0.0.1:" + server.address().port, PAYLOADBAY_RUNNER_TARGET: "http://127.0.0.1:" + receiver.address().port + "/webhook", PAYLOADBAY_RUNNER_TOKEN: token });
+	const config = configuration({ PAYLOADBAY_URL: "http://127.0.0.1:" + server.address().port, PAYLOADBAY_CRANE_TARGET: "http://127.0.0.1:" + receiver.address().port + "/webhook", PAYLOADBAY_CRANE_TOKEN: token });
 	try {
 		await run({
 			config,
@@ -58,9 +58,9 @@ async function fixture(run, options = {}) {
 }
 
 test("configuration requires HTTPS server, explicit local target and bounded credentials", () => {
-	const env = { PAYLOADBAY_URL: "https://payloadbay.example", PAYLOADBAY_RUNNER_TARGET: "http://localhost:3000/hook", PAYLOADBAY_RUNNER_TOKEN: token };
-	assert.equal(configuration(env).target, env.PAYLOADBAY_RUNNER_TARGET);
-	for (const change of [{ PAYLOADBAY_URL: "http://public.example" }, { PAYLOADBAY_URL: "https://secret:password@example.test" }, { PAYLOADBAY_URL: "https://example.test/path" }, { PAYLOADBAY_RUNNER_TARGET: "file:///etc/passwd" }, { PAYLOADBAY_RUNNER_TARGET: "http://user:password@localhost" }, { PAYLOADBAY_RUNNER_TOKEN: "short" }]) assert.throws(() => configuration({ ...env, ...change }));
+	const env = { PAYLOADBAY_URL: "https://payloadbay.example", PAYLOADBAY_CRANE_TARGET: "http://localhost:3000/hook", PAYLOADBAY_CRANE_TOKEN: token };
+	assert.equal(configuration(env).target, env.PAYLOADBAY_CRANE_TARGET);
+	for (const change of [{ PAYLOADBAY_URL: "http://public.example" }, { PAYLOADBAY_URL: "https://secret:password@example.test" }, { PAYLOADBAY_URL: "https://example.test/path" }, { PAYLOADBAY_CRANE_TARGET: "file:///etc/passwd" }, { PAYLOADBAY_CRANE_TARGET: "http://user:password@localhost" }, { PAYLOADBAY_CRANE_TOKEN: "short" }]) assert.throws(() => configuration({ ...env, ...change }));
 });
 
 test("outbound delivery uses fixed operator target, exact bytes, stable identity and records receiver failure", async () => {
@@ -125,7 +125,7 @@ test("idle and revoked credentials cannot trigger a local HTTP request", async (
 	);
 	await fixture(
 		async ({ config, deliveries }) => {
-			await assert.rejects(runOnce(config), { message: "runner_authorization_denied" });
+			await assert.rejects(runOnce(config), { message: "crane_authorization_denied" });
 			assert.equal(deliveries.length, 0);
 		},
 		{ denied: true },
