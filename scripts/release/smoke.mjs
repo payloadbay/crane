@@ -60,7 +60,7 @@ try {
 		PAYLOADBAY_URL: `http://127.0.0.1:${server.port()}`,
 		PAYLOADBAY_CRANE_TARGET: `http://127.0.0.1:${local.port()}/webhook`,
 		PAYLOADBAY_CRANE_TOKEN: token,
-		PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "250",
+		PAYLOADBAY_CRANE_RETRY_INTERVAL_MS: "250",
 		PAYLOADBAY_CRANE_GRACE_MS: "2000",
 	});
 	await Promise.race([until(() => server.state.acks.length > 0, 30000), crane.done.then((code) => Promise.reject(new Error(`the Crane exited early with code ${code}: ${crane.output}`)))]);

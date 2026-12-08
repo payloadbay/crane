@@ -42,12 +42,12 @@ func mustFail(t *testing.T, err error, code string) {
 	}
 }
 
-func TestPR01ClaimDeliverAndAcknowledgeFollowTheCoreContract(t *testing.T) {
+func TestPR01PushDeliverAndAcknowledgeFollowTheCoreContract(t *testing.T) {
 	c := newCore(t)
 	local := newReceiver(t, nil)
 	config := settings(t, c, local, nil)
 	delivery := c.enqueue(map[string]any{"method": "PUT", "headers": map[string]any{"content-type": "application/octet-stream", "host": "evil.example"}, "bodyBase64": base64.StdEncoding.EncodeToString([]byte{0, 255, 1})})
-	result, err := RunOnce(context.Background(), config)
+	result, err := runOnce(context.Background(), config)
 	if err != nil || result != (Result{State: "reported", DeliveryID: delivery["id"].(string), Status: 200}) {
 		t.Fatalf("result %+v %v", result, err)
 	}
@@ -66,11 +66,11 @@ func TestPR01ClaimDeliverAndAcknowledgeFollowTheCoreContract(t *testing.T) {
 	if got, _ := json.Marshal(acks); string(got) != want {
 		t.Fatalf("acks %s", got)
 	}
-	if result, err := RunOnce(context.Background(), config); err != nil || result.State != "idle" {
+	if result, err := runOnce(context.Background(), config); err != nil || result.State != "idle" {
 		t.Fatalf("idle %+v %v", result, err)
 	}
 	if _, _, _, seen := c.snapshot(); time.Since(seen) > 2*time.Second {
-		t.Fatal("an idle claim is what keeps the Crane connected")
+		t.Fatal("an open stream is what keeps the Crane connected")
 	}
 }
 
@@ -80,7 +80,7 @@ func TestPR02AReceiverThatIsDownIsAcknowledgedAsLocalDeliveryFailed(t *testing.T
 	config := settings(t, c, local, nil)
 	local.close()
 	delivery := c.enqueue(nil)
-	if result, err := RunOnce(context.Background(), config); err != nil || result.State != "reported" || result.Status != 0 {
+	if result, err := runOnce(context.Background(), config); err != nil || result.State != "reported" || result.Status != 0 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	acks, _, _, _ := c.snapshot()
@@ -93,7 +93,7 @@ func TestPR03AReceiverErrorStatusIsReportedVerbatim(t *testing.T) {
 	c := newCore(t)
 	local := newReceiver(t, func(w http.ResponseWriter, _ *http.Request, _ int) { w.WriteHeader(429) })
 	c.enqueue(nil)
-	result, err := RunOnce(context.Background(), settings(t, c, local, nil))
+	result, err := runOnce(context.Background(), settings(t, c, local, nil))
 	acks, _, _, _ := c.snapshot()
 	if err != nil || result.Status != 429 || acks[0].Result["status"] != 429.0 {
 		t.Fatalf("%+v %v %+v", result, err, acks)
@@ -107,7 +107,7 @@ func TestPR04ADroppedConnectionMidAcknowledgementIsRetriedWithTheIdenticalReport
 		c.addFault("complete", func(http.ResponseWriter, *http.Request) string { return commitThenDrop })
 	}
 	delivery := c.enqueue(nil)
-	if result, err := RunOnce(context.Background(), settings(t, c, local, nil)); err != nil || result.State != "reported" {
+	if result, err := runOnce(context.Background(), settings(t, c, local, nil)); err != nil || result.State != "reported" {
 		t.Fatalf("%+v %v", result, err)
 	}
 	acks, _, _, _ := c.snapshot()
@@ -128,7 +128,7 @@ func TestPR05AConnectionLostBeforeCoreReadsTheAcknowledgementIsRetried(t *testin
 		c.addFault("complete", abort)
 	}
 	c.enqueue(nil)
-	if result, err := RunOnce(context.Background(), settings(t, c, local, nil)); err != nil || result.State != "reported" {
+	if result, err := runOnce(context.Background(), settings(t, c, local, nil)); err != nil || result.State != "reported" {
 		t.Fatalf("%+v %v", result, err)
 	}
 	if len(local.recorded()) != 1 || c.ackCount() != 1 {
@@ -141,7 +141,7 @@ func TestPR06Core5xxIsRetriedAndA409StaleLeaseIsFinal(t *testing.T) {
 	local := newReceiver(t, nil)
 	c.addFault("complete", status(503, ""))
 	c.enqueue(nil)
-	if result, err := RunOnce(context.Background(), settings(t, c, local, nil)); err != nil || result.State != "reported" || c.ackCount() != 1 {
+	if result, err := runOnce(context.Background(), settings(t, c, local, nil)); err != nil || result.State != "reported" || c.ackCount() != 1 {
 		t.Fatalf("%+v %v", result, err)
 	}
 
@@ -152,7 +152,7 @@ func TestPR06Core5xxIsRetriedAndA409StaleLeaseIsFinal(t *testing.T) {
 		_, _ = io.WriteString(w, "late")
 	})
 	stale.enqueue(nil)
-	if result, err := RunOnce(context.Background(), settings(t, stale, late, nil)); err != nil || result.State != "lease_lost" || stale.ackCount() != 0 {
+	if result, err := runOnce(context.Background(), settings(t, stale, late, nil)); err != nil || result.State != "lease_lost" || stale.ackCount() != 0 {
 		t.Fatalf("the lease expired while the receiver worked: %+v %v", result, err)
 	}
 }
@@ -186,7 +186,7 @@ func TestPR08ARejectedCredentialStopsTheLoopAndNeverReachesTheReceiver(t *testin
 	for _, code := range []int{401, 403} {
 		c := newCore(t)
 		local := newReceiver(t, nil)
-		c.addFault("claim", status(code, `{"error":{"code":"unauthenticated","message":"Crane authentication required","correlationId":"x"}}`))
+		c.addFault("connect", status(code, `{"error":{"code":"unauthenticated","message":"Crane authentication required","correlationId":"x"}}`))
 		c.enqueue(nil)
 		running := startLoop(settings(t, c, local, nil), LoopOptions{})
 		select {
@@ -204,7 +204,7 @@ func TestPR08ARejectedCredentialStopsTheLoopAndNeverReachesTheReceiver(t *testin
 	c.enqueue(nil)
 	wrong := settings(t, c, local, nil)
 	wrong.Token = "pabc_" + strings.Repeat("f", 64)
-	_, err := RunOnce(context.Background(), wrong)
+	_, err := runOnce(context.Background(), wrong)
 	mustFail(t, err, "crane_authorization_denied")
 }
 
@@ -213,7 +213,7 @@ func TestPR09CredentialLostDuringTheAcknowledgementStopsTheCrane(t *testing.T) {
 	local := newReceiver(t, nil)
 	c.addFault("complete", status(401, ""))
 	c.enqueue(nil)
-	_, err := RunOnce(context.Background(), settings(t, c, local, nil))
+	_, err := runOnce(context.Background(), settings(t, c, local, nil))
 	mustFail(t, err, "crane_authorization_denied")
 }
 
@@ -222,7 +222,7 @@ func TestPR10Core5xxBacksOffWithCappedDelaysAndRecovers(t *testing.T) {
 	local := newReceiver(t, nil)
 	var times []time.Time
 	for range 4 {
-		c.addFault("claim", func(w http.ResponseWriter, r *http.Request) string {
+		c.addFault("connect", func(w http.ResponseWriter, r *http.Request) string {
 			times = append(times, time.Now())
 			return status(503, `{"error":{"code":"internal_error","message":"x","correlationId":"y"}}`)(w, r)
 		})
@@ -244,12 +244,12 @@ func TestPR10Core5xxBacksOffWithCappedDelaysAndRecovers(t *testing.T) {
 	}
 }
 
-func TestPR11AConnectionDroppedMidClaimLosesNothingTheCraneCanActOn(t *testing.T) {
+func TestPR11AConnectionDroppedMidLineLosesNothingTheCraneCanActOn(t *testing.T) {
 	c := newCore(t)
 	local := newReceiver(t, nil)
-	// Core leases the delivery, starts the response, then the connection dies: the Crane cannot know the lease token.
+	// Core leases the delivery, starts its line, then the connection dies: the Crane cannot know the lease token.
 	c.enqueue(nil)
-	c.addFault("claim", func(http.ResponseWriter, *http.Request) string { return leaseThenTruncate })
+	c.addFault("connect", func(http.ResponseWriter, *http.Request) string { return leaseThenTruncate })
 	next := c.enqueue(nil)
 	running := startLoop(settings(t, c, local, nil), LoopOptions{})
 	until(t, func() bool { return c.ackCount() == 1 }, 8*time.Second)
@@ -258,7 +258,7 @@ func TestPR11AConnectionDroppedMidClaimLosesNothingTheCraneCanActOn(t *testing.T
 	}
 	acks, _, _, _ := c.snapshot()
 	calls := local.recorded()
-	if acks[0].ID != next["id"] || len(calls) != 1 || !running.has("transport_unavailable") || calls[0].Headers.Get("X-Payloadbay-Delivery-Id") != next["idempotencyKey"] {
+	if acks[0].ID != next["id"] || len(calls) != 1 || !running.has("connection_lost") || calls[0].Headers.Get("X-Payloadbay-Delivery-Id") != next["idempotencyKey"] {
 		t.Fatalf("acks %+v calls %d", acks, len(calls))
 	}
 }
@@ -269,7 +269,7 @@ func TestPR12CoreGoingAwayAndComingBackOnTheSameAddress(t *testing.T) {
 	port := c.port
 	running := startLoop(settings(t, c, local, nil), LoopOptions{})
 	defer running.finish(t)
-	until(t, func() bool { _, claims, _, _ := c.snapshot(); return claims >= 2 }, 8*time.Second)
+	until(t, func() bool { return running.has("connected") }, 8*time.Second)
 	c.close()
 	time.Sleep(900 * time.Millisecond)
 	if !running.has("transport_unavailable") {
@@ -295,17 +295,17 @@ func TestPR13ShutdownWithADeliveryInFlightAndAFlakyAcknowledgementStillReportsIt
 	if err := running.finish(t); err != nil {
 		t.Fatal(err)
 	}
-	acks, claims, _, _ := c.snapshot()
+	acks, connects, _, _ := c.snapshot()
 	if len(acks) != 1 || acks[0].ID != delivery["id"] {
 		t.Fatal("no acknowledgement is lost when stopping")
 	}
 	time.Sleep(600 * time.Millisecond)
-	if _, after, _, _ := c.snapshot(); after != claims {
-		t.Fatal("no new work is claimed after the stop")
+	if _, after, _, _ := c.snapshot(); after != connects {
+		t.Fatal("the Crane does not reconnect after the stop")
 	}
 }
 
-func TestPR14QueuedDeliveriesAreNotClaimedOnceStoppingAndAnIdleCraneExitsPromptly(t *testing.T) {
+func TestPR14AStopFinishesEveryDeliveryInFlightTakesNoNewWorkAndAnIdleCraneExitsPromptly(t *testing.T) {
 	c := newCore(t)
 	local := newReceiver(t, slowOK(300*time.Millisecond))
 	c.enqueue(nil)
@@ -313,12 +313,14 @@ func TestPR14QueuedDeliveriesAreNotClaimedOnceStoppingAndAnIdleCraneExitsPromptl
 	config := settings(t, c, local, nil)
 	config.Grace = 5 * time.Second
 	running := startLoop(config, LoopOptions{})
-	until(t, func() bool { return len(local.recorded()) == 1 }, 8*time.Second)
+	until(t, func() bool { return len(local.recorded()) == 2 }, 8*time.Second)
 	if err := running.finish(t); err != nil {
 		t.Fatal(err)
 	}
-	if acks, _, queued, _ := c.snapshot(); len(acks) != 1 || queued != 1 {
-		t.Fatal("the second delivery stays queued for another Crane")
+	c.enqueue(nil)
+	time.Sleep(300 * time.Millisecond)
+	if acks, _, queued, _ := c.snapshot(); len(acks) != 2 || queued != 1 {
+		t.Fatal("both deliveries in flight are reported, and work queued after the stop stays queued for another Crane")
 	}
 
 	idle := newCore(t)
@@ -349,7 +351,7 @@ func TestPR15InvalidAndOversizedDeliveriesAreFailedWithinTheLease(t *testing.T) 
 		c := newCore(t)
 		local := newReceiver(t, nil)
 		delivery := c.enqueue(invalid)
-		_, err := RunOnce(context.Background(), settings(t, c, local, nil))
+		_, err := runOnce(context.Background(), settings(t, c, local, nil))
 		mustFail(t, err, "")
 		acks, _, _, _ := c.snapshot()
 		if len(local.recorded()) != 0 || len(acks) != 1 || acks[0].ID != delivery["id"] || acks[0].Result["networkError"] != "local_delivery_failed" {
@@ -377,24 +379,24 @@ func TestPR16TheLoopFailsAnInvalidDeliveryFastAndDeliversTheNextOne(t *testing.T
 func TestPR17AnEnvelopeWithoutAUsableLeaseIsOnlyDropped(t *testing.T) {
 	c := newCore(t)
 	local := newReceiver(t, nil)
-	c.addFault("claim", status(200, `{"id":"not-a-uuid","method":"POST"}`))
-	_, err := RunOnce(context.Background(), settings(t, c, local, nil))
+	c.addFault("connect", pushRaw(`{"type":"http","id":"not-a-uuid","method":"POST"}`))
+	_, err := runOnce(context.Background(), settings(t, c, local, nil))
 	mustFail(t, err, "invalid_delivery")
-	c.addFault("claim", status(200, `not json`))
-	_, err = RunOnce(context.Background(), settings(t, c, local, nil))
-	mustFail(t, err, "invalid_delivery")
+	c.addFault("connect", pushRaw(`not json`))
+	_, err = runOnce(context.Background(), settings(t, c, local, nil))
+	mustFail(t, err, "invalid_stream")
 	if c.ackCount() != 0 || len(local.recorded()) != 0 {
 		t.Fatal("nothing may be acknowledged or delivered")
 	}
 }
 
-func TestPR18CancellingRunOnceNeverReportsASuccess(t *testing.T) {
+func TestPR18CancellingADeliveryNeverReportsASuccess(t *testing.T) {
 	c := newCore(t)
 	local := newReceiver(t, slowOK(2*time.Second))
 	c.enqueue(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(300*time.Millisecond, cancel)
-	_, err := RunOnce(ctx, settings(t, c, local, nil))
+	_, err := runOnce(ctx, settings(t, c, local, nil))
 	if !errors.Is(err, ErrCancelled) || c.ackCount() != 0 {
 		t.Fatalf("%v, acks %d", err, c.ackCount())
 	}

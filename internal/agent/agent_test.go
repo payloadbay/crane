@@ -61,13 +61,13 @@ func TestAG01ConfigurationRequiresHTTPSAnExplicitTargetAndBoundedCredentials(t *
 
 func TestAG02ConfigurationDefaultsAndBoundsTheLoopSettings(t *testing.T) {
 	config, _ := Configuration(with(nil))
-	if config.Timeout != 15*time.Second || config.PollInterval != 2*time.Second || config.MaxBackoff != 10*time.Second || config.Grace != 10*time.Second {
+	if config.Timeout != 15*time.Second || config.RetryInterval != time.Second || config.MaxBackoff != 10*time.Second || config.Grace != 10*time.Second {
 		t.Fatalf("%+v", config)
 	}
-	if config, _ := Configuration(with(map[string]string{"PAYLOADBAY_CRANE_POLL_INTERVAL_MS": "500", "PAYLOADBAY_CRANE_GRACE_MS": "0"})); config.PollInterval != 500*time.Millisecond || config.Grace != 0 {
+	if config, _ := Configuration(with(map[string]string{"PAYLOADBAY_CRANE_RETRY_INTERVAL_MS": "500", "PAYLOADBAY_CRANE_GRACE_MS": "0"})); config.RetryInterval != 500*time.Millisecond || config.Grace != 0 {
 		t.Fatalf("%+v", config)
 	}
-	for _, bad := range []map[string]string{{"PAYLOADBAY_CRANE_POLL_INTERVAL_MS": "10"}, {"PAYLOADBAY_CRANE_POLL_INTERVAL_MS": "10001"}, {"PAYLOADBAY_CRANE_MAX_BACKOFF_MS": "10001"}, {"PAYLOADBAY_CRANE_TIMEOUT_MS": "abc"}, {"PAYLOADBAY_CRANE_MAX_BACKOFF_MS": "-1"}, {"PAYLOADBAY_CRANE_GRACE_MS": "999999999"}, {"PAYLOADBAY_CRANE_TIMEOUT_MS": "1.5e3"}, {"PAYLOADBAY_CRANE_TIMEOUT_MS": "+2000"}} {
+	for _, bad := range []map[string]string{{"PAYLOADBAY_CRANE_RETRY_INTERVAL_MS": "10"}, {"PAYLOADBAY_CRANE_RETRY_INTERVAL_MS": "10001"}, {"PAYLOADBAY_CRANE_MAX_BACKOFF_MS": "10001"}, {"PAYLOADBAY_CRANE_TIMEOUT_MS": "abc"}, {"PAYLOADBAY_CRANE_MAX_BACKOFF_MS": "-1"}, {"PAYLOADBAY_CRANE_GRACE_MS": "999999999"}, {"PAYLOADBAY_CRANE_TIMEOUT_MS": "1.5e3"}, {"PAYLOADBAY_CRANE_TIMEOUT_MS": "+2000"}} {
 		_, err := Configuration(with(bad))
 		if err == nil || !strings.HasSuffix(err.Error(), "_out_of_range") {
 			t.Fatalf("%v: %v", bad, err)
@@ -103,18 +103,25 @@ func newFixture(t *testing.T, options map[string]bool) (*fixture, Config) {
 	})
 	c := newCore(t)
 	c.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/crane/claim" {
-			switch {
-			case options["idle"]:
-				w.WriteHeader(204)
-			case options["denied"]:
+		if r.URL.Path == "/api/v1/crane/connect" {
+			if options["denied"] {
 				w.WriteHeader(403)
-			default:
-				f.mu.Lock()
-				body, _ := json.Marshal(f.envelope)
-				f.mu.Unlock()
-				_, _ = w.Write(body)
+				return
 			}
+			w.WriteHeader(200)
+			_, _ = io.WriteString(w, `{"type":"hello","heartbeatMs":1000}`+"\n")
+			if !options["idle"] {
+				f.mu.Lock()
+				line := map[string]any{"type": "http"}
+				for key, value := range f.envelope {
+					line[key] = value
+				}
+				body, _ := json.Marshal(line)
+				f.mu.Unlock()
+				_, _ = w.Write(append(body, '\n'))
+			}
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 			return
 		}
 		raw, _ := io.ReadAll(r.Body)
@@ -160,7 +167,7 @@ func (f *fixture) results() []map[string]any {
 
 func TestAG03OutboundDeliveryUsesTheOperatorTargetExactBytesAndAStableIdentity(t *testing.T) {
 	f, config := newFixture(t, nil)
-	if result, err := RunOnce(context.Background(), config); err != nil || result.State != "reported" {
+	if result, err := runOnce(context.Background(), config); err != nil || result.State != "reported" {
 		t.Fatalf("%+v %v", result, err)
 	}
 	calls := f.calls()
@@ -176,7 +183,7 @@ func TestAG03OutboundDeliveryUsesTheOperatorTargetExactBytesAndAStableIdentity(t
 
 func TestAG04LocalRedirectsAreReportedWithoutBeingFollowed(t *testing.T) {
 	f, config := newFixture(t, map[string]bool{"redirect": true})
-	if result, err := RunOnce(context.Background(), config); err != nil || result.Status != 302 || f.redirects != 0 {
+	if result, err := runOnce(context.Background(), config); err != nil || result.Status != 302 || f.redirects != 0 {
 		t.Fatalf("%+v %v", result, err)
 	}
 }
@@ -184,7 +191,7 @@ func TestAG04LocalRedirectsAreReportedWithoutBeingFollowed(t *testing.T) {
 func TestAG05AnAcknowledgementThatNeverGetsThroughIsRetriedUntilTheLeaseEnds(t *testing.T) {
 	f, config := newFixture(t, map[string]bool{"dropAck": true})
 	f.set(map[string]any{"leaseExpiresAt": time.Now().Add(2500 * time.Millisecond).UTC().Format(time.RFC3339Nano)})
-	_, err := RunOnce(context.Background(), config)
+	_, err := runOnce(context.Background(), config)
 	mustFail(t, err, "acknowledgement_not_committed")
 	if len(f.calls()) != 1 {
 		t.Fatal("the receiver is called once, only the report is retried")
@@ -205,7 +212,7 @@ func TestAG06ExpiredAndMalformedDeliveriesNeverReachTheReceiver(t *testing.T) {
 	for _, invalid := range []map[string]any{{"leaseExpiresAt": time.Unix(0, 0).UTC().Format(time.RFC3339Nano)}, {"leaseExpiresAt": "soon"}, {"bodyBase64": "malformed!"}, {"method": "CONNECT"}, {"method": "GET"}, {"headers": map[string]any{"test": "bad\r\nvalue"}}, {"headers": map[string]any{"test": strings.Repeat("a", 16385)}}} {
 		f, config := newFixture(t, nil)
 		f.set(invalid)
-		_, err := RunOnce(context.Background(), config)
+		_, err := runOnce(context.Background(), config)
 		mustFail(t, err, "")
 		results := f.results()
 		_, expired := invalid["leaseExpiresAt"]
@@ -217,11 +224,11 @@ func TestAG06ExpiredAndMalformedDeliveriesNeverReachTheReceiver(t *testing.T) {
 
 func TestAG07IdleAndRevokedCredentialsCannotTriggerALocalRequest(t *testing.T) {
 	f, config := newFixture(t, map[string]bool{"idle": true})
-	if result, err := RunOnce(context.Background(), config); err != nil || result.State != "idle" || len(f.calls()) != 0 {
+	if result, err := runOnce(context.Background(), config); err != nil || result.State != "idle" || len(f.calls()) != 0 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	f, config = newFixture(t, map[string]bool{"denied": true})
-	_, err := RunOnce(context.Background(), config)
+	_, err := runOnce(context.Background(), config)
 	if !errors.Is(err, ErrAuthorizationDenied) || len(f.calls()) != 0 {
 		t.Fatal(err)
 	}
@@ -246,46 +253,68 @@ func TestAG09TheLoopReconnectsWithBackoffAfterTransportFailures(t *testing.T) {
 	var delays []time.Duration
 	calls := 0
 	stop, cancel := context.WithCancel(context.Background())
-	err := RunLoop(stop, Config{PollInterval: time.Second, MaxBackoff: 4 * time.Second, Grace: time.Millisecond}, LoopOptions{
-		Run: func(context.Context, Config) (Result, error) {
+	err := RunLoop(stop, Config{RetryInterval: time.Second, MaxBackoff: 4 * time.Second, Grace: time.Millisecond}, LoopOptions{
+		Connect: func(_ context.Context, _ Config, connected func(), _ func(map[string]any)) error {
 			calls++
-			if calls <= 3 {
-				return Result{}, Failure("claim_unavailable")
+			if calls == 4 {
+				// An opened stream resets the backoff.
+				connected()
 			}
-			cancel()
-			return Result{State: "idle"}, nil
+			if calls == 6 {
+				cancel()
+				return ErrCancelled
+			}
+			return Failure("connect_unavailable")
 		},
 		Sleep: func(_ context.Context, d time.Duration) { delays = append(delays, d) },
 	})
-	if err != nil || calls != 4 || len(delays) != 3 || delays[0] >= time.Second || delays[1] >= 2*time.Second || delays[2] >= 4*time.Second {
+	if err != nil || calls != 6 || len(delays) != 5 || delays[0] >= time.Second || delays[1] >= 2*time.Second || delays[2] >= 4*time.Second || delays[3] >= time.Second || delays[4] >= 2*time.Second {
 		t.Fatalf("%v calls %d delays %v", err, calls, delays)
 	}
 }
 
-func TestAG10AStopBeforeTheLoopStartsReturnsWithoutPolling(t *testing.T) {
+func TestAG10AStopBeforeTheLoopStartsReturnsWithoutConnecting(t *testing.T) {
 	stop, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := RunLoop(stop, Config{}, LoopOptions{Run: func(context.Context, Config) (Result, error) { t.Fatal("polled"); return Result{}, nil }})
+	err := RunLoop(stop, Config{}, LoopOptions{Connect: func(context.Context, Config, func(), func(map[string]any)) error {
+		t.Fatal("connected")
+		return nil
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestAG11TheLoopDrainsQueuedDeliveriesWithoutPausingThenKeepsPolling(t *testing.T) {
+func TestAG11QueuedDeliveriesArePushedOverOneConnectionAndDeliveredInParallel(t *testing.T) {
 	c := newCore(t)
-	local := newReceiver(t, nil)
+	local := newReceiver(t, slowOK(400*time.Millisecond))
 	for range 3 {
 		c.enqueue(nil)
 	}
+	started := time.Now()
 	running := startLoop(settings(t, c, local, nil), LoopOptions{})
-	until(t, func() bool { _, claims, _, _ := c.snapshot(); return claims >= 5 }, 8*time.Second)
-	if err := running.finish(t); err != nil || c.ackCount() != 3 || len(local.recorded()) != 3 || running.count("delivery_reported") != 3 {
+	until(t, func() bool { return c.ackCount() == 3 }, 8*time.Second)
+	elapsed := time.Since(started)
+	if err := running.finish(t); err != nil || len(local.recorded()) != 3 || running.count("delivery_reported") != 3 {
 		t.Fatalf("%v", err)
 	}
+	if _, connects, _, _ := c.snapshot(); connects != 1 || elapsed > 1100*time.Millisecond {
+		t.Fatalf("connects %d, %v for three 400 ms deliveries", connects, elapsed)
+	}
+	// A delivery queued while connected is pushed at once, without waiting for any interval.
+	running = startLoop(settings(t, c, local, nil), LoopOptions{})
+	until(t, func() bool { return running.has("connected") }, 8*time.Second)
+	queued := time.Now()
+	c.enqueue(nil)
+	until(t, func() bool { return len(local.recorded()) == 4 }, 8*time.Second)
+	if waited := time.Since(queued); waited > 150*time.Millisecond {
+		t.Fatalf("push took %v", waited)
+	}
+	_ = running.finish(t)
 }
 
 func TestAG12AnUnreachableCoreIsRetriedUntilStopped(t *testing.T) {
-	config := Config{Server: "http://127.0.0.1:9", Target: "http://127.0.0.1:9/", Token: token, Timeout: time.Second, PollInterval: 250 * time.Millisecond, MaxBackoff: time.Second, Grace: 100 * time.Millisecond}
+	config := Config{Server: "http://127.0.0.1:9", Target: "http://127.0.0.1:9/", Token: token, Timeout: time.Second, RetryInterval: 250 * time.Millisecond, MaxBackoff: time.Second, Grace: 100 * time.Millisecond}
 	running := startLoop(config, LoopOptions{})
 	time.Sleep(700 * time.Millisecond)
 	if err := running.finish(t); err != nil || !running.has("transport_unavailable") {
@@ -304,5 +333,24 @@ func TestAG13ADeliveryThatOutlastsTheGracePeriodIsCancelledAndNeverReported(t *t
 	until(t, func() bool { return len(local.recorded()) == 1 }, 8*time.Second)
 	if err := running.finish(t); err != nil || time.Since(started) > 2*time.Second || c.ackCount() != 0 {
 		t.Fatalf("%v acks %d", err, c.ackCount())
+	}
+}
+
+func TestAG14AStreamThatGoesSilentIsDroppedAndReconnected(t *testing.T) {
+	c := newCore(t)
+	local := newReceiver(t, nil)
+	// The first connection says hello and then never sends another byte, like a half-open TCP connection.
+	c.addFault("connect", func(w http.ResponseWriter, r *http.Request) string {
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, `{"type":"hello","heartbeatMs":100}`+"\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		return answered
+	})
+	c.enqueue(nil)
+	running := startLoop(settings(t, c, local, nil), LoopOptions{})
+	until(t, func() bool { return c.ackCount() == 1 }, 8*time.Second)
+	if err := running.finish(t); err != nil || !running.has("connection_lost") {
+		t.Fatal(err)
 	}
 }
