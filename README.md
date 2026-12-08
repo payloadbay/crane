@@ -130,7 +130,7 @@ sudo apt install ./payloadbay-crane_0.1.0~alpha.1_amd64.deb
 sudo dnf install ./payloadbay-crane-0.1.0~alpha.1.x86_64.rpm
 ```
 
-The files are not code signed yet, so the checksum and the attestation are how you verify them. On macOS, a binary downloaded with a browser is quarantined by Gatekeeper and refuses to start; clear that with `xattr -d com.apple.quarantine crane-darwin-arm64`, or use the install script or `curl`, which do not set the quarantine flag. Signed and notarized macOS builds are planned together with Homebrew.
+The files are not code signed yet, so the checksum and the attestation are how you verify them. On macOS, a binary downloaded with a browser is quarantined by Gatekeeper and refuses to start; clear that with `xattr -d com.apple.quarantine crane-darwin-arm64`, or use the install script or `curl`, which do not set the quarantine flag. Homebrew will avoid this too, since it does not quarantine what a formula installs.
 
 ### Linux and macOS
 
