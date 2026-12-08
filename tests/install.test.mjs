@@ -13,7 +13,7 @@ import { join } from "node:path";
 const script = "scripts/install.sh";
 const tag = "v0.1.0-alpha.1";
 const sha = (body) => createHash("sha256").update(body).digest("hex");
-const fakeBinary = (version = "0.1.0-alpha.1") => `#!/bin/sh\nif [ "$1" = "--version" ]; then echo ${version}; exit 0; fi\necho fake runner\n`;
+const fakeBinary = (version = "0.1.0-alpha.1") => `#!/bin/sh\nif [ "$1" = "--version" ]; then echo ${version}; exit 0; fi\necho fake crane\n`;
 const sumsFor = (files) => Object.entries(files).map(([name, body]) => `${sha(body)}  ${name}\n`).join("");
 const scratch = () => mkdtempSync(join(tmpdir(), "pb-install-test-"));
 
@@ -77,12 +77,12 @@ async function install(args, { routes = {}, platform, extraEnv = {}, useBase = t
 	const env = { PATH: `${stubDir}:${process.env.PATH}`, TMPDIR: tmp, HOME: root, ...(useBase ? { PAYLOADBAY_INSTALL_BASE_URL: server.base, PAYLOADBAY_INSTALL_API_URL: `${server.base}/latest.json` } : {}), ...extraEnv };
 	const result = await run("sh", [script, "--dir", dir, ...args], env);
 	await server.close();
-	return { ...result, dir, tmp, root, requests: server.requests, installed: join(dir, "payloadbay-runner"), cleanup: () => { chmodSync(dir, 0o755); rmSync(root, { recursive: true, force: true }); } };
+	return { ...result, dir, tmp, root, requests: server.requests, installed: join(dir, "crane"), cleanup: () => { chmodSync(dir, 0o755); rmSync(root, { recursive: true, force: true }); } };
 }
 
 const noLeftovers = (result) => {
 	assert.deepEqual(readdirSync(result.tmp), [], "the temporary download directory is removed");
-	assert.deepEqual(readdirSync(result.dir).filter((name) => name !== "payloadbay-runner"), [], "no staging file is left in the install directory");
+	assert.deepEqual(readdirSync(result.dir).filter((name) => name !== "crane"), [], "no staging file is left in the install directory");
 };
 
 test("IN01 the script passes sh -n and, when shellcheck is installed, shellcheck", () => {
@@ -97,14 +97,14 @@ test("IN01 the script passes sh -n and, when shellcheck is installed, shellcheck
 });
 
 test("IN02 a verified binary is installed atomically with mode 0755 and its --version is printed", async () => {
-	const asset = "payloadbay-runner-linux-x64";
-	const r = await install(["--version", tag], { routes: release({ [asset]: fakeBinary(), "payloadbay-runner-linux-x64-musl": "other" }), prepare: ({ dir }) => writeFileSync(join(dir, "payloadbay-runner"), "old") });
+	const asset = "crane-linux-x64";
+	const r = await install(["--version", tag], { routes: release({ [asset]: fakeBinary(), "crane-linux-x64-old": "other" }), prepare: ({ dir }) => writeFileSync(join(dir, "crane"), "old") });
 	try {
 		assert.equal(r.status, 0, r.stderr);
 		assert.equal(readFileSync(r.installed, "utf8"), fakeBinary());
 		assert.equal(statSync(r.installed).mode & 0o777, 0o755);
 		assert.match(r.stdout, /Checksum verified/);
-		assert.match(r.stdout, /payloadbay-runner 0\.1\.0-alpha\.1/);
+		assert.match(r.stdout, /crane 0\.1\.0-alpha\.1/);
 		assert.deepEqual(r.requests, [`/${tag}/SHA256SUMS`, `/${tag}/${asset}`]);
 		assert.match(r.stderr, /PAYLOADBAY_INSTALL_BASE_URL is set/, "the test override is announced");
 		noLeftovers(r);
@@ -114,8 +114,8 @@ test("IN02 a verified binary is installed atomically with mode 0755 and its --ve
 });
 
 test("IN03 a checksum mismatch aborts, installs nothing, keeps an existing binary and deletes the download", async () => {
-	const asset = "payloadbay-runner-linux-x64";
-	const r = await install(["--version", tag], { routes: release({ [asset]: fakeBinary() }, `${sha("something else")}  ${asset}\n`), prepare: ({ dir }) => writeFileSync(join(dir, "payloadbay-runner"), "old") });
+	const asset = "crane-linux-x64";
+	const r = await install(["--version", tag], { routes: release({ [asset]: fakeBinary() }, `${sha("something else")}  ${asset}\n`), prepare: ({ dir }) => writeFileSync(join(dir, "crane"), "old") });
 	try {
 		assert.equal(r.status, 1);
 		assert.match(r.stderr, /checksum mismatch/);
@@ -127,12 +127,12 @@ test("IN03 a checksum mismatch aborts, installs nothing, keeps an existing binar
 });
 
 test("IN04 a missing checksum entry and a missing asset both abort without installing", async () => {
-	const asset = "payloadbay-runner-linux-x64";
-	const noEntry = await install(["--version", tag], { routes: release({ [asset]: fakeBinary() }, `${sha("x")}  payloadbay-runner-linux-x64-musl\n${sha("y")}  other-file\n`) });
+	const asset = "crane-linux-x64";
+	const noEntry = await install(["--version", tag], { routes: release({ [asset]: fakeBinary() }, `${sha("x")}  crane-linux-x64-old\n${sha("y")}  other-file\n`) });
 	const noAsset = await install(["--version", tag], { routes: { [`/${tag}/SHA256SUMS`]: sumsFor({ [asset]: fakeBinary() }) } });
 	try {
 		assert.equal(noEntry.status, 1);
-		assert.match(noEntry.stderr, /no entry for payloadbay-runner-linux-x64/);
+		assert.match(noEntry.stderr, /no entry for crane-linux-x64/);
 		assert.equal(existsSync(noEntry.installed), false);
 		noLeftovers(noEntry);
 		assert.equal(noAsset.status, 1);
@@ -179,7 +179,7 @@ test("IN06 unsupported systems are refused, and Windows points at the release as
 	try {
 		assert.match(freebsd.stderr, /unsupported operating system: FreeBSD/);
 		assert.match(riscv.stderr, /unsupported CPU architecture: riscv64/);
-		assert.match(windows.stderr, /Windows is not supported by this script.*payloadbay-runner-windows-x64\.exe.*releases/);
+		assert.match(windows.stderr, /Windows is not supported by this script.*crane-windows-x64\.exe.*releases/);
 		for (const r of [freebsd, riscv, windows]) {
 			assert.equal(r.status, 1);
 			assert.deepEqual(r.requests, []);
@@ -189,18 +189,16 @@ test("IN06 unsupported systems are refused, and Windows points at the release as
 	}
 });
 
-test("IN07 the asset follows the detected OS, CPU and libc (musl via a stubbed ldd, arm64, macOS)", async () => {
-	const hostIsMusl = existsSync("/lib") && readdirSync("/lib").some((name) => name.startsWith("ld-musl-"));
+test("IN07 the asset follows the detected OS and CPU, and Linux needs no libc choice (static binary)", async () => {
 	const cases = [
-		[{ uname: { s: "Linux", m: "x86_64" }, ldd: "echo 'musl libc (x86_64)' >&2; exit 1" }, "payloadbay-runner-linux-x64-musl"],
-		[{ uname: { s: "Linux", m: "aarch64" }, ldd: "echo 'musl libc (aarch64)' >&2; exit 1" }, "payloadbay-runner-linux-arm64-musl"],
-		[{ uname: { s: "Linux", m: "aarch64" } }, hostIsMusl ? "payloadbay-runner-linux-arm64-musl" : "payloadbay-runner-linux-arm64"],
-		[{ uname: { s: "Darwin", m: "arm64" } }, "payloadbay-runner-darwin-arm64"],
-		[{ uname: { s: "Darwin", m: "x86_64" } }, "payloadbay-runner-darwin-x64"],
+		[{ uname: { s: "Linux", m: "x86_64" }, ldd: "echo 'musl libc (x86_64)' >&2; exit 1" }, "crane-linux-x64"],
+		[{ uname: { s: "Linux", m: "aarch64" } }, "crane-linux-arm64"],
+		[{ uname: { s: "Darwin", m: "arm64" } }, "crane-darwin-arm64"],
+		[{ uname: { s: "Darwin", m: "x86_64" } }, "crane-darwin-x64"],
 	];
 	for (const [platform, asset] of cases) {
 		// Serve every platform's file so that a wrong pick is caught by the requested path, not by a 404.
-		const files = Object.fromEntries(["linux-x64", "linux-x64-musl", "linux-arm64", "linux-arm64-musl", "darwin-arm64", "darwin-x64"].map((name) => [`payloadbay-runner-${name}`, fakeBinary()]));
+		const files = Object.fromEntries(["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"].map((name) => [`crane-${name}`, fakeBinary()]));
 		const r = await install(["--version", tag], { platform, routes: release(files) });
 		try {
 			assert.equal(r.status, 0, r.stderr);
@@ -212,11 +210,11 @@ test("IN07 the asset follows the detected OS, CPU and libc (musl via a stubbed l
 });
 
 test("IN08 --dry-run prints the plan and downloads and installs nothing", async () => {
-	const r = await install(["--version", tag, "--dry-run", "--verify-attestation"], { routes: release({ "payloadbay-runner-linux-x64": fakeBinary() }) });
+	const r = await install(["--version", tag, "--dry-run", "--verify-attestation"], { routes: release({ "crane-linux-x64": fakeBinary() }) });
 	try {
 		assert.equal(r.status, 0, r.stderr);
 		assert.match(r.stdout, /Dry run/);
-		assert.match(r.stdout, new RegExp(`/${tag}/payloadbay-runner-linux-x64`));
+		assert.match(r.stdout, new RegExp(`/${tag}/crane-linux-x64`));
 		assert.match(r.stdout, /SHA256SUMS/);
 		assert.match(r.stdout, /gh attestation verify would run/);
 		assert.deepEqual(r.requests, []);
@@ -228,7 +226,7 @@ test("IN08 --dry-run prints the plan and downloads and installs nothing", async 
 });
 
 test("IN09 a missing or non-writable install directory fails clearly before downloading", async (t) => {
-	const missing = await install(["--version", tag, "--dir", "/nonexistent-payloadbay-dir"], { routes: release({ "payloadbay-runner-linux-x64": fakeBinary() }) });
+	const missing = await install(["--version", tag, "--dir", "/nonexistent-payloadbay-dir"], { routes: release({ "crane-linux-x64": fakeBinary() }) });
 	try {
 		assert.equal(missing.status, 1);
 		assert.match(missing.stderr, /does not exist/);
@@ -237,7 +235,7 @@ test("IN09 a missing or non-writable install directory fails clearly before down
 		missing.cleanup();
 	}
 	if (process.getuid?.() === 0) return t.diagnostic("running as root: directory permissions cannot be tested");
-	const readonly = await install(["--version", tag], { routes: release({ "payloadbay-runner-linux-x64": fakeBinary() }), prepare: ({ dir }) => chmodSync(dir, 0o555) });
+	const readonly = await install(["--version", tag], { routes: release({ "crane-linux-x64": fakeBinary() }), prepare: ({ dir }) => chmodSync(dir, 0o555) });
 	try {
 		assert.equal(readonly.status, 1);
 		assert.match(readonly.stderr, /is not writable.*never uses sudo/);
@@ -249,12 +247,12 @@ test("IN09 a missing or non-writable install directory fails clearly before down
 });
 
 test("IN10 --version latest resolves the newest stable tag and refuses a prerelease answer", async () => {
-	const asset = "payloadbay-runner-linux-x64";
+	const asset = "crane-linux-x64";
 	const stable = await install(["--version", "latest"], { routes: { "/latest.json": JSON.stringify({ tag_name: "v1.2.3" }, null, 2), "/v1.2.3/SHA256SUMS": sumsFor({ [asset]: fakeBinary("1.2.3") }), [`/v1.2.3/${asset}`]: fakeBinary("1.2.3") } });
 	const pre = await install(["--version", "latest"], { routes: { "/latest.json": JSON.stringify({ tag_name: "v1.2.3-alpha.1" }) } });
 	try {
 		assert.equal(stable.status, 0, stable.stderr);
-		assert.match(stable.stdout, /Installing payloadbay-runner v1\.2\.3/);
+		assert.match(stable.stdout, /Installing crane v1\.2\.3/);
 		assert.equal(pre.status, 1);
 		assert.match(pre.stderr, /not a stable version tag/);
 		assert.equal(existsSync(pre.installed), false);
@@ -280,7 +278,7 @@ test("IN11 the test-only URL overrides accept only http://127.0.0.1:<port> and n
 });
 
 test("IN12 --verify-attestation runs gh attestation verify before installing and aborts when it fails", async () => {
-	const asset = "payloadbay-runner-linux-x64";
+	const asset = "crane-linux-x64";
 	const routes = release({ [asset]: fakeBinary() });
 	const root = scratch();
 	const log = join(root, "gh.log");
@@ -289,7 +287,7 @@ test("IN12 --verify-attestation runs gh attestation verify before installing and
 	const bad = await install(["--version", tag, "--verify-attestation"], { routes, platform: { gh: { log: failLog, status: 1 } } });
 	try {
 		assert.equal(ok.status, 0, ok.stderr);
-		assert.match(readFileSync(log, "utf8"), /^attestation verify .*payloadbay-runner-linux-x64 --repo payloadbay\/runner$/m);
+		assert.match(readFileSync(log, "utf8"), /^attestation verify .*crane-linux-x64 --repo payloadbay\/crane$/m);
 		assert.equal(bad.status, 1);
 		assert.match(bad.stderr, /attestation verification failed/);
 		assert.equal(existsSync(bad.installed), false);
@@ -302,7 +300,7 @@ test("IN12 --verify-attestation runs gh attestation verify before installing and
 });
 
 test("IN13 a binary whose --version fails is reported, and --help works without a version", async () => {
-	const asset = "payloadbay-runner-linux-x64";
+	const asset = "crane-linux-x64";
 	const broken = await install(["--version", tag], { routes: release({ [asset]: "#!/bin/sh\nexit 3\n" }) });
 	const help = await install(["--help"]);
 	try {
@@ -319,7 +317,7 @@ test("IN13 a binary whose --version fails is reported, and --help works without 
 // ---- install.ps1: run only where PowerShell is installed (the GitHub-hosted runners have pwsh) ----
 const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"], { encoding: "utf8" });
 const havePwsh = !pwsh.error && pwsh.status === 0;
-const ps1Asset = "payloadbay-runner-windows-x64.exe";
+const ps1Asset = "crane-windows-x64.exe";
 
 async function installPs(args, routes = {}) {
 	const root = scratch();
@@ -328,8 +326,29 @@ async function installPs(args, routes = {}) {
 	const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, PAYLOADBAY_INSTALL_BASE_URL: server.base, PAYLOADBAY_INSTALL_API_URL: `${server.base}/latest.json` };
 	const result = await run("pwsh", ["-NoProfile", "-NonInteractive", "-File", "scripts/install.ps1", "-Dir", dir, ...args], env);
 	await server.close();
-	return { ...result, dir, root, requests: server.requests, installed: join(dir, "payloadbay-runner.exe"), cleanup: () => rmSync(root, { recursive: true, force: true }) };
+	return { ...result, dir, root, requests: server.requests, installed: join(dir, "crane.exe"), cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
+
+test("IN14 --name installs under another file name next to an existing crane, and refuses a path or an empty name", async () => {
+	const asset = "crane-linux-x64";
+	const named = await install(["--version", tag, "--name", "payloadbay-crane"], { routes: release({ [asset]: fakeBinary() }), prepare: ({ dir }) => writeFileSync(join(dir, "crane"), "another crane") });
+	const refused = await Promise.all(["../crane", "a/b", "", ".hidden", "-x"].map((name) => install(["--version", tag, "--name=" + name], { routes: release({ [asset]: fakeBinary() }) })));
+	try {
+		assert.equal(named.status, 0, named.stderr);
+		assert.equal(readFileSync(join(named.dir, "payloadbay-crane"), "utf8"), fakeBinary());
+		assert.equal(readFileSync(join(named.dir, "crane"), "utf8"), "another crane", "the other crane is left alone");
+		assert.match(named.stdout, /payloadbay-crane 0\.1\.0-alpha\.1/);
+		assert.deepEqual(readdirSync(named.dir).sort(), ["crane", "payloadbay-crane"]);
+		for (const result of refused) {
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, /--name must be a plain file name/);
+			assert.deepEqual(result.requests, []);
+		}
+	} finally {
+		named.cleanup();
+		for (const result of refused) result.cleanup();
+	}
+});
 
 test("IN20 install.ps1 is present and, without pwsh, only checked for the parts a text check can see", { skip: havePwsh }, () => {
 	const source = readFileSync("scripts/install.ps1", "utf8");
@@ -337,6 +356,7 @@ test("IN20 install.ps1 is present and, without pwsh, only checked for the parts 
 	assert.match(source, /\$ErrorActionPreference = 'Stop'/);
 	assert.ok(source.includes("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[a-z]+\\.[0-9]+)?$"));
 	assert.ok(source.includes("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"));
+	assert.ok(source.includes("$target = Join-Path $Dir ($Name + '.exe')"));
 });
 
 test("IN21 install.ps1 installs a verified binary and prints its version", { skip: !havePwsh && "pwsh is not installed" }, async () => {
@@ -345,10 +365,10 @@ test("IN21 install.ps1 installs a verified binary and prints its version", { ski
 		assert.equal(r.status, 0, r.stderr + r.stdout);
 		assert.equal(readFileSync(r.installed, "utf8"), fakeBinary());
 		assert.match(r.stdout, /Checksum verified/);
-		assert.match(r.stdout, /payloadbay-runner 0\.1\.0-alpha\.1/);
+		assert.match(r.stdout, /crane 0\.1\.0-alpha\.1/);
 		assert.match(r.stdout, /not on PATH/);
 		assert.deepEqual(r.requests, [`/${tag}/SHA256SUMS`, `/${tag}/${ps1Asset}`]);
-		assert.deepEqual(readdirSync(r.dir), ["payloadbay-runner.exe"]);
+		assert.deepEqual(readdirSync(r.dir), ["crane.exe"]);
 	} finally {
 		r.cleanup();
 	}
@@ -377,6 +397,7 @@ test("IN23 install.ps1 refuses a bad or missing version and a bad repo, and -Dry
 		[["-Version", "1.0.0"], /must look like v1\.2\.3/],
 		[["-Version", tag, "-Repo", "a/b/c"], /-Repo must look like/],
 		[["-Version", tag, "-Repo", "../.."], /-Repo must look like/],
+		[["-Version", tag, "-Name", "..\\crane"], /-Name must be a plain file name/],
 	]) {
 		const r = await installPs(args);
 		try {
@@ -395,5 +416,16 @@ test("IN23 install.ps1 refuses a bad or missing version and a bad repo, and -Dry
 		assert.equal(existsSync(dry.dir), false);
 	} finally {
 		dry.cleanup();
+	}
+});
+
+test("IN24 install.ps1 -Name installs under another file name", { skip: !havePwsh && "pwsh is not installed" }, async () => {
+	const r = await installPs(["-Version", tag, "-Name", "payloadbay-crane"], release({ [ps1Asset]: fakeBinary() }));
+	try {
+		assert.equal(r.status, 0, r.stderr + r.stdout);
+		assert.match(r.stdout, /payloadbay-crane 0\.1\.0-alpha\.1/);
+		assert.deepEqual(readdirSync(r.dir), ["payloadbay-crane.exe"]);
+	} finally {
+		r.cleanup();
 	}
 });

@@ -1,13 +1,14 @@
-# The Payload Bay Runner image: the plain Node ESM agent on a pinned Alpine Node, run as the unprivileged node user.
-# The Runner has no runtime dependencies, so nothing is installed. It makes outbound connections only: no port is
-# exposed and no shell or package manager is needed at run time. The agent handles SIGTERM itself, so it runs as PID 1
-# and drains the delivery in flight before exiting 0.
-FROM node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694
+# The Payload Bay Crane image: the static Crane binary on distroless static (CA certificates, time zone data and a
+# nonroot user, no shell or package manager), run as the unprivileged nonroot user. The Crane makes outbound
+# connections only: no port is exposed. It handles SIGTERM itself, so it runs as PID 1 and drains the delivery in
+# flight before exiting 0.
+#
+# Built by the release workflow with the release binaries as the context: scripts/release/stage-images.sh lays them
+# out as image/<architecture>/crane, so every architecture gets the binary that was checksummed and smoke-tested.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
-WORKDIR /opt/payloadbay-runner
-COPY --chown=root:root package.json ./
-COPY --chown=root:root src/ ./src/
+ARG TARGETARCH
+COPY --chmod=0755 image/${TARGETARCH}/crane /usr/local/bin/crane
 
-ENV NODE_ENV=production
-USER node
-ENTRYPOINT ["node", "/opt/payloadbay-runner/src/cli.mjs"]
+USER nonroot
+ENTRYPOINT ["/usr/local/bin/crane"]

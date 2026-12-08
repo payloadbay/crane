@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate a release tag and print the version, the image tags and the npm dist-tag it may publish, as GitHub Actions step outputs.
+# Validate a release tag and print the version and the image tags it may publish, as GitHub Actions step outputs.
 #
 # Usage: TAG=v0.1.0-alpha.1 PRERELEASE=true [EXISTING_TAGS="<one git tag per line>"] resolve-release.sh
 #
@@ -11,8 +11,6 @@
 #   - a stable release also moves <major>.<minor>, <major> and latest, each only when this is the newest stable
 #     version in that line, so a patch for an older line never takes over a floating tag;
 #   - a prerelease never produces latest, <major> or <major>.<minor>;
-#   - the npm dist-tag is the channel for a prerelease, latest for a stable release that is the newest stable version, and
-#     release-<major>.<minor> for a stable release of an older line, so npm never moves latest backwards.
 # EXISTING_TAGS lists the repository's version tags and is used only for the "newest" comparison.
 set -euo pipefail
 
@@ -57,21 +55,18 @@ newest_within() {
 }
 
 suffixes=("$version")
-npm_tag="release-$major.$minor"
 
 if [[ -n "$channel" ]]; then
-  npm_tag="$channel"
   if newest_within "^v[0-9]+\.[0-9]+\.[0-9]+-$channel\.[0-9]+$"; then suffixes+=("$channel"); fi
 else
   stable='^v[0-9]+\.[0-9]+\.[0-9]+$'
   if newest_within "^v$major\.$minor\.[0-9]+$"; then suffixes+=("$major.$minor"); fi
   if newest_within "^v$major\.[0-9]+\.[0-9]+$"; then suffixes+=("$major"); fi
-  if newest_within "$stable"; then suffixes+=("latest"); npm_tag="latest"; fi
+  if newest_within "$stable"; then suffixes+=("latest"); fi
 fi
 
 echo "version=$version"
 echo "channel=${channel:-stable}"
-echo "npm_tag=$npm_tag"
 echo "suffixes<<EOF_SUFFIXES"
 printf '%s\n' "${suffixes[@]}"
 echo "EOF_SUFFIXES"

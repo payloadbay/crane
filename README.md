@@ -1,382 +1,286 @@
-# Payload Bay Runner (development)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-dark-rounded.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-light-rounded.svg">
+    <img src="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-light-rounded.svg" alt="Payload Bay" width="640">
+  </picture>
+</p>
 
-Outbound-only delivery to a private local receiver. The local service does not
-need a public port: Payload Bay receives webhooks and the Runner claims work over
-an outbound authenticated connection.
+<p align="center">
+  <strong>A safe landing place for every event.</strong>
+  <br>
+  Receive instantly. Deliver reliably.
+</p>
 
-Tracking: [Core #18](https://github.com/payloadbay/payloadbay/issues/18).
+<p align="center">
+  <a href="https://payloadbay.dev">Website</a>
+  ·
+  <a href="https://github.com/orgs/payloadbay/discussions">Discussions</a>
+  ·
+  <a href="https://github.com/payloadbay/payloadbay">Payload Bay Core</a>
+  ·
+  <a href="https://github.com/payloadbay">GitHub organization</a>
+</p>
 
-**Unreleased development agent.** It speaks the Core Runner transport (Core pull
-request #19, merged) and works for both a configured destination and a Runner
-target in a forwarding target group (Core pull request #49, merged). Neither is in
-a published Core release yet. Do not point this prototype at production or treat it
-as a general ngrok reverse proxy.
+# Payload Bay Crane
 
-Node 22.23.5 or newer is required to run from source or from npm (the standalone binary and the container image bring their own runtime). No runtime dependency or install token is
-required. Run `bun install` to install the development-only push hook;
-`bun run check` (Bun is needed for the release policy tests) runs the syntax checks and the tests with an 80% line and function
-coverage minimum, and matches the hook and CI.
+Crane delivers events from Payload Bay to an application that has no public port. Payload Bay receives and stores the webhook; Crane runs next to your application, keeps one permanent outbound HTTPS connection to Payload Bay, like a tunnel, and forwards every delivery pushed down it to a fixed local URL. Nothing has to accept inbound traffic.
 
-## Install
+Crane is a single static binary of about 7 MB with no runtime dependencies. It reads its configuration from the environment only and never logs the token, the target URL or a payload.
 
-**Nothing is published yet.** The release workflow is in this repository, but no
-Runner release, package or image exists until a maintainer publishes the first
-release (`v0.1.0-alpha.1`). Until then, run the agent from a clone (see
-[Run from source](#run-from-source)). The three install options below describe what
-each release publishes. Releases are prereleases (`-alpha.N`, `-beta.N`, `-rc.N`)
-until `v1.0.0`: a prerelease never moves `latest`, so pin the exact version.
+- [Status](#status)
+- [Quick start with Docker](#quick-start-with-docker)
+- [Install](#install)
+- [Get a token](#get-a-token)
+- [Configuration](#configuration)
+- [Behavior](#behavior)
+- [Protocol](#protocol)
+- [Releases](#releases)
+- [Development](#development)
+- [License](#license)
 
-Replace `0.1.0-alpha.1` below with the release you want.
+## Status
 
-### Standalone binary (preferred)
+Crane is unreleased. It speaks the Core Crane transport and works for a configured destination as well as for a Crane target in a forwarding target group, but neither is part of a published Core release yet. Do not point it at production, and do not treat it as a general reverse tunnel.
 
-No Node, Bun or package manager is needed. Each release attaches one binary per
-platform and a `SHA256SUMS` file, and both are covered by GitHub build provenance
-attestations.
+No release, binary or image exists until a maintainer publishes the first release (`v0.1.0-alpha.1`). The commands below show what each release provides. Releases are prereleases (`-alpha.N`, `-beta.N`, `-rc.N`) until `v1.0.0` and a prerelease never moves `latest`, so pin the exact version.
 
-| Platform                      | File                                  |
-| ----------------------------- | ------------------------------------- |
-| Linux x64 / arm64 (glibc)     | `payloadbay-runner-linux-x64`, `payloadbay-runner-linux-arm64` |
-| Linux x64 / arm64 (musl, Alpine) | `payloadbay-runner-linux-x64-musl`, `payloadbay-runner-linux-arm64-musl` |
-| macOS Apple silicon / Intel   | `payloadbay-runner-darwin-arm64`, `payloadbay-runner-darwin-x64` |
-| Windows x64                   | `payloadbay-runner-windows-x64.exe`   |
-
-```sh
-VERSION=0.1.0-alpha.1
-FILE=payloadbay-runner-linux-x64   # pick your platform from the table
-BASE=https://github.com/payloadbay/runner/releases/download/v$VERSION
-curl -fsSLO "$BASE/$FILE" -O "$BASE/SHA256SUMS"
-grep -F " $FILE" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
-gh attestation verify "$FILE" --repo payloadbay/runner   # optional, needs the GitHub CLI
-chmod +x "$FILE" && sudo mv "$FILE" /usr/local/bin/payloadbay-runner
-payloadbay-runner --version
-```
-
-There is deliberately no `curl | sh` installer: download, verify, then run (or use
-the verifying [install script](#install-in-a-container-or-on-a-host) below, which
-does those steps for you). The
-binaries are not code signed, so the checksum and the attestation are the way to
-verify them. Like the Node agent, a binary reads its configuration from the
-environment only and never from a `.env` or `bunfig.toml` file in the working
-directory.
-
-### Install in a container or on a host
-
-`scripts/install.sh` is a POSIX `sh` script that installs the standalone binary on
-Linux (glibc or musl, x64 or arm64) and macOS (Apple silicon or Intel) with no npm.
-It needs only `curl` or `wget`, and `sha256sum`, `shasum` or `openssl`, so it works
-in Alpine, `debian-slim` and busybox images. Every release attaches the
-version-matched `install.sh` (listed in `SHA256SUMS` and covered by the build
-provenance attestation), so take the script from the release you are installing,
-never from a branch.
-
-The script verifies what it downloads: it fetches the binary and `SHA256SUMS` from
-the GitHub Release over HTTPS, checks the checksum **before** installing (a mismatch
-or a missing entry aborts and deletes the download), installs atomically with mode
-`0755`, and runs nothing it downloaded except `payloadbay-runner --version` at the
-end. It never uses `sudo` (a directory that is not writable is an error), never
-modifies `PATH`, and takes no token.
-
-The recommended pattern is to download the script, read it, then run it with a
-pinned version:
-
-```sh
-VERSION=v0.1.0-alpha.1
-curl --proto '=https' --tlsv1.2 -fsSLo install.sh \
-  "https://github.com/payloadbay/runner/releases/download/$VERSION/install.sh"
-less install.sh                      # read it
-sh install.sh --version "$VERSION" --dry-run
-sh install.sh --version "$VERSION" --dir "$HOME/.local/bin"
-```
-
-| Option                 | Meaning                                                                                  |
-| ---------------------- | ---------------------------------------------------------------------------------------- |
-| `--version <tag>`      | Required: a release tag such as `v0.1.0-alpha.1`, or `latest` for the newest **stable** release. Prereleases are never picked implicitly. |
-| `--dir <directory>`    | Install directory, default `/usr/local/bin`. It must exist and be writable.              |
-| `--repo <owner/name>`  | Release repository, default `payloadbay/runner`.                                         |
-| `--dry-run`            | Print the platform, URLs and target, and download and install nothing.                   |
-| `--verify-attestation` | Also run `gh attestation verify` (needs the GitHub CLI); the install fails if it does not verify. |
-
-In a Dockerfile, pin the version and run the Runner as a non-root user. Installing
-into `/usr/local/bin` needs root, so do it in a build step before `USER`:
-
-```dockerfile
-FROM debian:bookworm-slim
-ARG RUNNER_VERSION=v0.1.0-alpha.1
-# Optional: pin the script itself too (its checksum is in the release's SHA256SUMS).
-ARG INSTALL_SH_SHA256=
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
- && rm -rf /var/lib/apt/lists/* \
- && curl --proto '=https' --tlsv1.2 -fsSLo /tmp/install.sh \
-      "https://github.com/payloadbay/runner/releases/download/${RUNNER_VERSION}/install.sh" \
- && if [ -n "$INSTALL_SH_SHA256" ]; then echo "$INSTALL_SH_SHA256  /tmp/install.sh" | sha256sum -c -; fi \
- && sh /tmp/install.sh --version "$RUNNER_VERSION" --dir /usr/local/bin \
- && rm /tmp/install.sh
-RUN useradd --system --no-create-home runner
-USER runner
-ENTRYPOINT ["payloadbay-runner"]
-```
-
-On Alpine, use `apk add --no-cache curl libstdc++ libgcc` (the script picks the musl
-binary itself; that binary needs `libstdc++` and `libgcc` at run time, which the
-`node:*-alpine` images already include but a plain `alpine` image does not).
-Configuration is environment only, as for every other install method.
-
-The script reads `PAYLOADBAY_INSTALL_BASE_URL` and `PAYLOADBAY_INSTALL_API_URL`
-only for its own tests. They are honoured solely for `http://127.0.0.1:<port>` and
-any other value is rejected, so they cannot point a download at another host; do not
-use them.
-
-The `ghcr.io/payloadbay/runner` image is not a source for a binary: it is Node
-running `src/cli.mjs`, not a standalone executable, so do not `COPY --from` it.
-
-### Install on Windows
-
-`scripts/install.ps1` does the same for Windows x64, in Windows PowerShell 5.1 or
-PowerShell 7+, with no administrator rights. It downloads
-`payloadbay-runner-windows-x64.exe` and `SHA256SUMS` from the release over HTTPS,
-verifies the checksum with `Get-FileHash` before installing, installs
-`payloadbay-runner.exe` into `$env:LOCALAPPDATA\payloadbay-runner` (change it with
-`-Dir`), runs only `--version` from the download, and prints, but never runs, the
-command that adds the directory to `PATH`. Options: `-Version` (required, a tag or
-`latest` for the newest stable release), `-Dir`, `-Repo`, `-DryRun` and
-`-VerifyAttestation`. Download it from the release, read it, then run it pinned:
-
-```powershell
-$Version = 'v0.1.0-alpha.1'
-Invoke-WebRequest -UseBasicParsing -OutFile install.ps1 `
-  "https://github.com/payloadbay/runner/releases/download/$Version/install.ps1"
-Get-Content install.ps1                       # read it
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Version -DryRun
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Version
-```
-
-The PowerShell script is exercised in CI with PowerShell on Linux against a local
-fake release server; it has not been run on Windows itself yet, so treat the
-Windows install as unverified until the first release is tried there.
-
-### npm package
-
-The package `@payloadbay/runner` needs Node 22.23.5 or newer, or Bun, and has no
-dependencies. It installs the `payloadbay-runner` command.
-
-```sh
-npx @payloadbay/runner@0.1.0-alpha.1      # or: bunx @payloadbay/runner@0.1.0-alpha.1
-npm install --global @payloadbay/runner@0.1.0-alpha.1
-```
-
-It is published from the release workflow with npm provenance (trusted
-publishing); no npm token is stored anywhere.
-
-### Container image
-
-`ghcr.io/payloadbay/runner` is a multi-architecture (`linux/amd64`, `linux/arm64`)
-image with an SBOM and provenance. It is Node on Alpine, runs as the unprivileged
-`node` user, exposes no port, and stops cleanly on `SIGTERM` (for example
-`docker stop`). Tags are the exact version (`0.1.0-alpha.1`), the channel while it
-is a prerelease (`alpha`, `beta`, `rc`), and for stable releases also `1.2`, `1` and
-`latest`.
+## Quick start with Docker
 
 ```sh
 docker run --rm \
-  -e PAYLOADBAY_URL -e PAYLOADBAY_RUNNER_TARGET -e PAYLOADBAY_RUNNER_TOKEN \
-  ghcr.io/payloadbay/runner:0.1.0-alpha.1
+  -e PAYLOADBAY_URL=https://payloadbay.example \
+  -e PAYLOADBAY_CRANE_TARGET=http://host.docker.internal:3000/webhooks \
+  -e PAYLOADBAY_CRANE_TOKEN \
+  --add-host=host.docker.internal:host-gateway \
+  ghcr.io/payloadbay/crane:0.1.0-alpha.1
 ```
 
-Pass the token through the environment (or your orchestrator's secret store), never
-as an argument or in an image. A receiver on the host is reachable as
-`host.docker.internal` (add `--add-host=host.docker.internal:host-gateway` on
-Linux) or through a shared network.
+`PAYLOADBAY_CRANE_TOKEN` comes from your shell or secret store, see [Get a token](#get-a-token). `--add-host` is only needed on Linux; Docker Desktop resolves `host.docker.internal` by itself.
 
-### Run from source
+### Docker Compose
 
-Clone the repository and run it with Node 22.23.5 or newer; there is nothing to
-build.
-
-```sh
-git clone https://github.com/payloadbay/runner.git
-cd runner
-```
-
-## Get a token
-
-In Core, create the Runner credential through the API with an account or API key
-that has `destinations.configure` and `payload.read`:
-
-- for a forwarding target (`"kind": "runner"`): `POST /api/v1/targets/{targetId}/runner`
-- for several forwarding targets served by one Runner: `POST
-  /api/v1/projects/{projectId}/runner-credentials` with `{"targetIds": [...]}`, or
-  **Share one Runner** in the dashboard. Targets can be added or removed later
-  without a new token.
-- for a destination: `POST /api/v1/destinations/{destinationId}/runner`, then publish
-  the route again
-
-The response contains a `pabr_...` token, shown once. Posting again rotates it and
-revokes the previous one; `DELETE` revokes it. Keep it in your secret store and pass
-it only through `PAYLOADBAY_RUNNER_TOKEN`. Core accepts only this token on the two
-Runner endpoints, as `Authorization: Bearer pabr_...`.
-
-## Run
-
-Configuration is environment only. The server URL, local target and credential are
-never command-line arguments, and none of them is written to logs.
-
-Each Runner target has a **local URL** set in Payload Bay (dashboard: Edit target,
-"Local URL"), for example `http://app:3000/payment/stripe` inside a compose network.
-It comes with every delivery, so adding a target or changing where it goes happens
-in the dashboard only and the Runner needs no change. `PAYLOADBAY_RUNNER_TARGET` is
-the fallback for a target without a local URL.
-
-| Variable                          | Required | Default | Meaning                                                                                               |
-| --------------------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| `PAYLOADBAY_URL`                  | yes      |         | Payload Bay HTTPS origin, no path. Plain HTTP is accepted only on loopback, for development.          |
-| `PAYLOADBAY_RUNNER_TARGET`        | no       |         | The local HTTP(S) URL for deliveries whose target has no local URL in Payload Bay. Needed only for such targets. |
-| `PAYLOADBAY_RUNNER_ALLOW`         | no       |         | Comma separated origins a local URL from Payload Bay may use, for example `http://app:3000,http://localhost:8080`. Unset: any origin except cloud metadata addresses. |
-| `PAYLOADBAY_RUNNER_CONCURRENCY`   | no       | 4       | Claim loops running side by side (1 to 16), so a slow receiver does not hold up the other targets.  |
-| `PAYLOADBAY_RUNNER_TOKEN`         | yes      |         | Runner credential (`pabr_...`) from Core. Keep it in local secret storage.                            |
-| `PAYLOADBAY_RUNNER_POLL_INTERVAL_MS` | no    | 2000    | Pause between polls while idle (250 to 10000). Values above 10000 are rejected at start-up so the Runner always polls well inside Core's 20 second presence window. |
-| `PAYLOADBAY_RUNNER_TIMEOUT_MS`    | no       | 15000   | Longest wait for the local receiver (1000 to 60000), further bounded by the lease.                    |
-| `PAYLOADBAY_RUNNER_MAX_BACKOFF_MS` | no      | 10000   | Cap on the reconnect backoff after transport failures (1000 to 10000; larger values are rejected). Core calls a Runner disconnected after 20 seconds without a poll. |
-| `PAYLOADBAY_RUNNER_GRACE_MS`      | no       | 10000   | How long a delivery in flight may finish after a stop signal (0 to 120000).                           |
-
-```sh
-export PAYLOADBAY_URL=https://payloadbay.example
-export PAYLOADBAY_RUNNER_TOKEN=...   # from your secret store
-payloadbay-runner                   # from source: node src/cli.mjs, or bun run start
-```
-
-In a compose stack, one Runner next to the application serves every route of it:
+Run Crane as a sidecar of the service that receives the events. The receiver needs no published port; Crane reaches it over the Compose network.
 
 ```yaml
 services:
   app:
     image: example/app
-  runner:
-    image: ghcr.io/payloadbay/runner:0.1.0-alpha.1
+    # no ports: Crane is the only way in
+
+  crane:
+    image: ghcr.io/payloadbay/crane:0.1.0-alpha.1
+    restart: unless-stopped
     environment:
       PAYLOADBAY_URL: https://payloadbay.example
-      PAYLOADBAY_RUNNER_TOKEN: ${PAYLOADBAY_RUNNER_TOKEN}
-      PAYLOADBAY_RUNNER_ALLOW: http://app:3000   # optional
+      PAYLOADBAY_CRANE_TARGET: http://app:3000/webhooks
+      PAYLOADBAY_CRANE_TOKEN: ${PAYLOADBAY_CRANE_TOKEN}
+    stop_grace_period: 15s
+    depends_on: [app]
 ```
 
-The targets then use local URLs such as `http://app:3000/payment/creem/webhook` and
-`http://app:3000/twitch/eventsub`.
+`docker compose down` sends `SIGTERM`: Crane finishes the delivery in flight and exits. Keep `stop_grace_period` above `PAYLOADBAY_CRANE_GRACE_MS` (10 seconds by default) so Docker does not kill it first.
 
-The Runner prints a start message and one line per event (`delivery reported`,
-`transport unavailable`) and never prints the token, the target URL or any payload.
-It exits with code 1 for a malformed configuration or a rejected credential.
+### Add Crane to your own image
+
+`ghcr.io/payloadbay/crane-bin` holds nothing but the binary at `/crane`, built for `linux/amd64` and `linux/arm64`. Copy it into any image; the binary is static, so it runs on Debian, Alpine, distroless and scratch alike.
+
+```dockerfile
+FROM node:22-alpine
+COPY --from=ghcr.io/payloadbay/crane-bin:0.1.0-alpha.1 /crane /usr/local/bin/crane
+```
+
+Start it next to your process with your supervisor of choice, or run it as a separate container from the same image.
+
+### Images
+
+| Image | Base | Use |
+| --- | --- | --- |
+| `ghcr.io/payloadbay/crane` | distroless static, non-root (about 15 MB) | Run Crane as its own container |
+| `ghcr.io/payloadbay/crane-bin` | scratch, only `/crane` (about 9 MB) | `COPY --from` into your own image |
+
+Both are multi-architecture (`linux/amd64`, `linux/arm64`) and carry an SBOM, build provenance and a GitHub attestation. The runtime image runs as the unprivileged `nonroot` user, exposes no port and has no shell. Tags are the exact version (`0.1.0-alpha.1`), the channel while it is a prerelease (`alpha`, `beta`, `rc`), and for stable releases also `1.2`, `1` and `latest`.
+
+## Install
+
+| System | Easiest way | Other ways |
+| --- | --- | --- |
+| macOS | [Homebrew](#homebrew) | [install script](#linux-and-macos), binary from the release |
+| Windows | winget (planned) | [install script](#windows), `.exe` from the release |
+| Debian, Ubuntu | `.deb` from the release | install script, Docker |
+| Fedora, RHEL | `.rpm` from the release | install script, Docker |
+| Other Linux, Alpine | install script or Homebrew | binary from the release, Docker |
+
+### Downloads
+
+Every release on the [releases page](https://github.com/payloadbay/crane/releases) attaches these files, plus the install scripts and a `SHA256SUMS` file. All of them are covered by a GitHub build provenance attestation.
+
+| System | Files |
+| --- | --- |
+| Windows x64 / arm64 | `crane-windows-x64.exe`, `crane-windows-arm64.exe` |
+| macOS Apple silicon / Intel | `crane-darwin-arm64`, `crane-darwin-x64` |
+| Linux x64 / arm64, any distribution | `crane-linux-x64`, `crane-linux-arm64` |
+| Debian, Ubuntu | `payloadbay-crane_<version>_amd64.deb`, `payloadbay-crane_<version>_arm64.deb` |
+| Fedora, RHEL, openSUSE | `payloadbay-crane-<version>.x86_64.rpm`, `payloadbay-crane-<version>.aarch64.rpm` |
+
+The `.deb` and `.rpm` packages install `/usr/bin/crane`:
+
+```sh
+sudo apt install ./payloadbay-crane_0.1.0~alpha.1_amd64.deb
+sudo dnf install ./payloadbay-crane-0.1.0~alpha.1.x86_64.rpm
+```
+
+The files are not code signed yet, so the checksum and the attestation are how you verify them. On macOS, a binary downloaded with a browser is quarantined by Gatekeeper and refuses to start; clear that with `xattr -d com.apple.quarantine crane-darwin-arm64`, or use the install script or `curl`, which do not set the quarantine flag. Homebrew avoids this too, since it does not quarantine what a formula installs.
+
+### Linux and macOS
+
+`install.sh` is a POSIX `sh` script that needs only `curl` or `wget` and `sha256sum`, `shasum` or `openssl`, so it also works in Alpine, `debian-slim` and busybox. It checks the checksum before installing, installs atomically, runs nothing it downloaded except `crane --version`, never uses `sudo` and never changes `PATH`. Take the script from the release you install, read it, then run it with a pinned version:
+
+```sh
+VERSION=v0.1.0-alpha.1
+curl --proto '=https' --tlsv1.2 -fsSLo install.sh \
+  "https://github.com/payloadbay/crane/releases/download/$VERSION/install.sh"
+less install.sh
+sh install.sh --version "$VERSION" --dir "$HOME/.local/bin"
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--version <tag>` | Required: a release tag such as `v0.1.0-alpha.1`, or `latest` for the newest stable release. Prereleases are never picked implicitly. |
+| `--dir <directory>` | Install directory, default `/usr/local/bin`. It must exist and be writable. |
+| `--name <file name>` | Installed file name, default `crane`. Use another one, such as `payloadbay-crane`, when Google's `crane` registry tool is already on `PATH`. |
+| `--repo <owner/name>` | Release repository, default `payloadbay/crane`. |
+| `--dry-run` | Print the platform, URLs and target, and change nothing. |
+| `--verify-attestation` | Also run `gh attestation verify`; the install fails if it does not verify. |
+
+To do the same by hand:
+
+```sh
+VERSION=0.1.0-alpha.1
+FILE=crane-linux-x64
+BASE=https://github.com/payloadbay/crane/releases/download/v$VERSION
+curl -fsSLO "$BASE/$FILE" -O "$BASE/SHA256SUMS"
+grep -F " $FILE" SHA256SUMS | sha256sum -c -          # macOS: shasum -a 256 -c -
+gh attestation verify "$FILE" --repo payloadbay/crane  # optional
+chmod +x "$FILE" && sudo mv "$FILE" /usr/local/bin/crane
+```
+
+The script reads `PAYLOADBAY_INSTALL_BASE_URL` and `PAYLOADBAY_INSTALL_API_URL` only for its own tests; they are accepted solely for `http://127.0.0.1:<port>`.
+
+### Windows
+
+`install.ps1` does the same in Windows PowerShell 5.1 or PowerShell 7+, without administrator rights. It picks the x64 or arm64 binary, verifies it with `Get-FileHash`, installs `crane.exe` into `$env:LOCALAPPDATA\crane` and prints, but never runs, the command that adds the directory to `PATH`. Options: `-Version` (required), `-Dir`, `-Name`, `-Repo`, `-DryRun` and `-VerifyAttestation`.
+
+```powershell
+$Version = 'v0.1.0-alpha.1'
+Invoke-WebRequest -UseBasicParsing -OutFile install.ps1 `
+  "https://github.com/payloadbay/crane/releases/download/$Version/install.ps1"
+Get-Content install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Version
+```
+
+CI runs the script with PowerShell on Linux against a local fake release. It has not been run on Windows itself yet.
+
+### Homebrew
+
+For macOS and Linux, from the [Payload Bay tap](https://github.com/payloadbay/homebrew-tap):
+
+```sh
+brew install payloadbay/tap/crane
+```
+
+The release workflow updates the formula on every release, with the checksums of the attested release assets. It follows the newest stable release, and the newest prerelease until the first stable release exists. Google's `crane` formula installs a command with the same name, so the two cannot be installed side by side.
+
+### winget (planned)
+
+For Windows, `winget install PayloadBay.Crane` is planned once the first stable release exists. Until then, use the install script or the `.exe` from the release.
+
+## Get a token
+
+In Payload Bay, create the Crane credential through the API with an account or API key that has `destinations.configure` and `payload.read`:
+
+- for a forwarding target (`"kind": "crane"`): `POST /api/v1/targets/{targetId}/crane`
+- for a destination: `POST /api/v1/destinations/{destinationId}/crane`, then publish the route again
+
+The response contains a `pabc_...` token, shown once. Posting again rotates it and revokes the previous one; `DELETE` revokes it. Keep it in your secret store and pass it only through `PAYLOADBAY_CRANE_TOKEN`, never as an argument or inside an image.
+
+## Configuration
+
+Configuration is environment only. The server URL, the local target and the token are never command line arguments and never appear in logs.
+
+| Variable | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `PAYLOADBAY_URL` | yes | | Payload Bay HTTPS origin, no path. Plain HTTP is accepted only on loopback, for development. |
+| `PAYLOADBAY_CRANE_TARGET` | yes | | The local HTTP(S) URL deliveries are sent to. The server can never change it. |
+| `PAYLOADBAY_CRANE_TOKEN` | yes | | The Crane credential (`pabc_...`). |
+| `PAYLOADBAY_CRANE_RETRY_INTERVAL_MS` | no | 1000 | First reconnect delay after the tunnel drops (250 to 10000); it doubles with every failed attempt. |
+| `PAYLOADBAY_CRANE_TIMEOUT_MS` | no | 15000 | Longest wait for the local receiver (1000 to 60000), further bounded by the lease. |
+| `PAYLOADBAY_CRANE_MAX_BACKOFF_MS` | no | 10000 | Cap on the reconnect backoff after transport failures (1000 to 10000). |
+| `PAYLOADBAY_CRANE_GRACE_MS` | no | 10000 | How long the deliveries in flight may finish after a stop signal (0 to 120000). |
+
+```sh
+export PAYLOADBAY_URL=https://payloadbay.example
+export PAYLOADBAY_CRANE_TARGET=http://localhost:3000/webhooks
+export PAYLOADBAY_CRANE_TOKEN=...   # from your secret store
+crane
+```
+
+`crane --version` prints the version and `crane --help` the variables. Crane prints a start message and one line per event (`connected`, `delivery reported`, `connection lost`, `transport unavailable`). It exits with code 1 for a malformed configuration or a rejected credential.
 
 ## Behavior
 
-- **Polling is the connection.** The Runner calls `POST /api/v1/runner/claim`
-  repeatedly. An idle poll returns 204 and is the heartbeat: a Runner target in
-  Core is healthy only while its Runner keeps polling. When a delivery is waiting
-  the Runner takes it and immediately polls again, so a backlog drains without the
-  idle pause.
-- **Disconnect and reconnect.** A claim that fails (network drop, connection
-  reset, timeout, `5xx`, `429`) is retried with exponential backoff and full jitter,
-  starting at the poll interval and capped at `PAYLOADBAY_RUNNER_MAX_BACKOFF_MS`.
-  The delay resets after any success, so a Runner reconnects by itself when Core
-  comes back. While it is offline Core marks a Runner target disconnected after 20
-  seconds and sends events to the next healthy target, or queues them.
-  If the connection drops while a claim response is still arriving, the Runner
-  never learns the lease token and does not call the receiver; Core lets that lease
-  expire and treats the delivery as failed (`runner_lease_expired`), then redelivers.
-- **Acknowledgement.** After the receiver answers, the Runner reports the result
-  and keeps retrying the identical report (short backoff) until the lease ends. Core
-  accepts a repeat of the same report, so a dropped connection around the
-  acknowledgement cannot lose or change the outcome. `409` (`stale_delivery`,
-  `delivery_result_changed`) or `400` means Core will not take the report; the
-  Runner stops retrying it, logs `delivery lease lost` and continues. If Core stays
-  unreachable until the lease ends, the Runner backs off like any failed poll.
-- **Invalid deliveries.** A delivery the Runner refuses to forward (malformed, body over
-  1 MiB, bad headers or method) is acknowledged as `local_delivery_failed` within its
-  lease so Core fails over at once; the receiver is never called. An envelope without a
-  usable id and lease token cannot be acknowledged and is dropped; Core then fails it
-  when the lease expires.
-- **Rejected credential.** `401` or `403` (revoked, rotated, or the creator lost
-  access), on a claim or an acknowledgement, is permanent: the Runner stops with
-  exit code 1 instead of retrying.
-- **Graceful shutdown.** On `SIGINT` or `SIGTERM` the Runner stops claiming new
-  work, lets the delivery in flight finish and be acknowledged (retries included, up
-  to `PAYLOADBAY_RUNNER_GRACE_MS`) and exits 0. If the receiver or Core is still
-  busy after the grace period the delivery is cancelled and never reported as a
-  success; its lease expires and Core redelivers or fails over. A second signal
-  exits immediately with code 130.
-- **Bytes and redirects.** Original request bytes go to the local URL, local
-  redirects are not followed, and `host` and hop-by-hop headers are dropped. For a
-  local URL from Payload Bay only the status is reported, never the response body,
-  so a target URL cannot be used to read a private service. For
-  `PAYLOADBAY_RUNNER_TARGET` up to 64 KiB of the response is reported; a larger one
-  is reported as a delivery failure.
-- **Local URL checks.** A local URL from Payload Bay must be `http` or `https`
-  without credentials, must match `PAYLOADBAY_RUNNER_ALLOW` when it is set, and is
-  refused when it is or resolves to a cloud metadata address (`169.254.0.0/16`,
-  `fe80::/10`, `fd00:ec2::254`). A refused delivery is reported as
-  `local_delivery_failed` and the receiver is never called.
-- **At least once.** If the receiver acted but the acknowledgement was lost, a
-  later lease may deliver again. Receivers should deduplicate on
-  `x-payloadbay-delivery-id`; this is at-least-once transport, never exactly-once.
+- **The tunnel is the connection.** Crane opens `GET /api/v1/crane/connect` and keeps it open. Payload Bay pushes every delivery down it the moment it is queued, and a heartbeat each few seconds: a Crane target in Core is healthy only while its tunnel is open. Deliveries run in parallel, each in its own goroutine, so a slow receiver call never holds up the next delivery. A backlog that queued while Crane was offline arrives oldest first as soon as it connects.
+- **Disconnect and reconnect.** A tunnel that drops, cannot be opened (network error, timeout, `5xx`, `429`) or stays silent for three heartbeats is reopened with exponential backoff and full jitter, starting at `PAYLOADBAY_CRANE_RETRY_INTERVAL_MS` and capped at `PAYLOADBAY_CRANE_MAX_BACKOFF_MS`. The delay resets once a tunnel opens. While Crane is offline, Core marks its target disconnected after 15 seconds and routes events to the next healthy target or queues them. If the connection drops while a delivery line is still arriving, Crane never learns the lease and does not call the receiver; Core lets the lease expire (`crane_lease_expired`) and redelivers.
+- **Acknowledgement.** After the receiver answers, Crane reports the result and retries the identical report until the lease ends. Core accepts a repeat of the same report, so a dropped connection cannot lose or change the outcome. `409` (`stale_delivery`, `delivery_result_changed`) or `400` means Core will not take the report; Crane logs `delivery lease lost` and continues.
+- **Invalid deliveries.** A delivery Crane refuses to forward (malformed, body over 1 MiB, bad headers or method) is acknowledged as `local_delivery_failed` within its lease, so Core fails over at once; the receiver is never called.
+- **Rejected credential.** `401` or `403` (revoked, rotated, or the creator lost access) is permanent: Crane stops with exit code 1 instead of retrying. Core checks the credential again with every heartbeat and closes the tunnel of a revoked one.
+- **Graceful shutdown.** On `SIGINT` or `SIGTERM` Crane closes the tunnel, so no new work arrives, lets the deliveries in flight finish and be acknowledged within `PAYLOADBAY_CRANE_GRACE_MS`, and exits 0. A delivery still busy after the grace period is cancelled and never reported as a success; Core redelivers it after the lease. A second signal exits at once with code 130.
+- **Bytes and redirects.** The original request bytes go to the fixed target. Local redirects are not followed, up to 64 KiB of the response is reported, and `host` and hop-by-hop headers are dropped.
+- **At least once.** If the receiver acted but the acknowledgement was lost, a later lease may deliver again. Receivers should deduplicate on `x-payloadbay-delivery-id`.
 
 ## Protocol
 
-Both endpoints require `Authorization: Bearer <token>` and answer with
-`cache-control: no-store`. Errors use the envelope
-`{ "error": { "code", "message", "correlationId" } }`.
+Both endpoints require `Authorization: Bearer <token>` and answer with `cache-control: no-store`. Errors use the envelope `{ "error": { "code", "message", "correlationId" } }`.
 
-`POST /api/v1/runner/claim` returns `204` when idle, or `200` with one delivery:
-`id`, `url` (the target's local URL, when it has one), `leaseToken`,
-`leaseExpiresAt`, `method`, `headers`, `bodyBase64` and a stable
-`idempotencyKey` (64 hexadecimal characters) shared by every attempt of the same
-logical send. Core only hands out a delivery with more than one second of lease
-left and never hands the same lease out twice. The Runner refuses a delivery that
-has under a second left, bounds the local call by the remaining lease, and sends
-`idempotencyKey` to the receiver as `x-payloadbay-delivery-id`.
+`GET /api/v1/crane/connect` answers `200` with a stream of newline-delimited JSON. The first line is `{ "type": "hello", "heartbeatMs": 5000 }`, then `{ "type": "ping" }` every heartbeat, and one `{ "type": "http", ... }` line per delivery: `id`, `leaseToken`, `leaseExpiresAt`, `method`, `headers`, `bodyBase64` and a stable `idempotencyKey` (64 hexadecimal characters) shared by every attempt of the same logical send. Unknown line types are ignored. Core pushes a delivery only with more than one second of lease left, never pushes the same lease twice and keeps at most 256 deliveries per credential out unacknowledged. Crane refuses a delivery with less than a second left, bounds the local call by the remaining lease, and sends `idempotencyKey` to the receiver as `x-payloadbay-delivery-id`.
 
-`POST /api/v1/runner/deliveries/:id/complete` takes
-`{ "leaseToken": "...", "result": ... }` where `result` is
-`{ "status", "bodyBase64", "contentType" }` (at most 64 KiB of response; Core keeps
-only the status for a forwarding target) or
-`{ "networkError": "local_delivery_failed" }`, and answers `204`. A repeat of the
-same report is accepted; an expired, superseded, foreign or revoked lease gets
-`409 stale_delivery`, a different report for the same lease `409
-delivery_result_changed`, and a malformed body `400 invalid_input`.
+`POST /api/v1/crane/deliveries/:id/complete` takes `{ "leaseToken": "...", "result": ... }` where `result` is `{ "status", "bodyBase64", "contentType" }` (at most 64 KiB of response) or `{ "networkError": "local_delivery_failed" }`, and answers `204`. A repeat of the same report is accepted; an expired, superseded, foreign or revoked lease gets `409 stale_delivery`, a different report for the same lease `409 delivery_result_changed`, and a malformed body `400 invalid_input`.
 
-Core classifies the reported status like an HTTP target response: `2xx` succeeds,
-`3xx`, `408`, `425`, `429` and `5xx` hold the target and fail over, other `4xx`
-fail the event. The Runner reports the receiver's status unchanged.
-
-The same two endpoints serve a credential created for a Core destination and one
-created for a Runner target in a forwarding target group; the agent cannot tell
-them apart and needs no configuration for either.
+Core classifies the reported status like an HTTP target response: `2xx` succeeds; `3xx`, `408`, `425`, `429` and `5xx` hold the target and fail over; other `4xx` fail the event. The same two endpoints serve a credential for a Core destination and one for a Crane target, so Crane needs no configuration for either.
 
 ## Releases
 
-A maintainer publishes a GitHub Release for a tag `vMAJOR.MINOR.PATCH`, with an
-optional `-alpha.N`, `-beta.N` or `-rc.N` suffix (the first is `v0.1.0-alpha.1`),
-and marks suffixed versions as prereleases. `.github/workflows/release.yml` then
-validates the tag and the commit, and three jobs wait in the protected `release`
-environment for a reviewer: the binaries and checksums are attached to the release,
-the package is published to npm, and the image is pushed to GHCR. The version is
-taken from the tag at publish time and is never committed. Pull requests and
-manual runs build and smoke-test everything without publishing. To try the
-artifacts locally, `scripts/release/build-binaries.sh dist` builds the binaries
-(Bun 1.3.14) and `node scripts/release/smoke.mjs -- <command>` runs a command
-against the local Core stand-in.
+A maintainer publishes a GitHub Release for a tag `vMAJOR.MINOR.PATCH`, optionally with `-alpha.N`, `-beta.N` or `-rc.N`, and marks suffixed versions as prereleases. The release notes are generated from the merged pull requests, grouped by label as configured in [`.github/release.yml`](.github/release.yml); review them and name any breaking change before publishing.
 
-## Layout
+Publishing starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It validates the tag, checks that the commit is on `master` and passed CI, builds the binaries for every platform with the version from the tag and smoke-tests each one against a local Core stand-in, including the Linux binary on Alpine. It also installs the `.deb` on Ubuntu and the `.rpm` on Fedora and runs them. The publish jobs then wait in the protected `release` environment for a reviewer: one attaches the binaries, the `.deb` and `.rpm` packages, the install scripts and the checksums to the release, another pushes both images to GHCR from the same verified binaries, and the last one updates the [Homebrew formula](https://github.com/payloadbay/homebrew-tap) once the assets are attached. A published version is never replaced. Pull requests and manual runs build and test everything without publishing.
 
-- `src/agent.mjs` validates configuration and performs one claim, local delivery
-  and acknowledgement, retried until the lease ends (`runOnce`).
-- `src/loop.mjs` is the polling loop with backoff and graceful stop (`runLoop`).
-- `src/cli.mjs` is the entry point and signal handling.
-- `deploy/Dockerfile` is the container image; `scripts/release/` builds and smoke-tests
-  the release artifacts and resolves the tag; `scripts/install.sh` and
-  `scripts/install.ps1` are the checksum-verifying installers attached to each release.
-- `tests/` use real local HTTP servers for Core and the receiver. `tests/support.mjs`
-  is a local stand-in for the Core Runner transport; `tests/protocol.test.mjs` covers
-  the contract, lease expiry, authentication failures, `5xx` backoff, dropped
-  connections mid-claim and mid-acknowledgement, reconnect and graceful shutdown;
-  `tests/local-url.test.mjs` covers local URLs from Core, the allow list, the
-  metadata block and concurrent loops.
+## Development
+
+You need Go (the version in [`go.mod`](go.mod)) and, for the install script and release policy tests, Node 22 and Bun.
+
+```sh
+git clone https://github.com/payloadbay/crane.git
+cd crane
+go run ./cmd/crane --version
+bun install       # installs the pre-push hook
+bun run check     # gofmt, go vet, Go tests with the race detector and coverage, node tests
+```
+
+`VERSION=0.0.0-dev scripts/release/build-binaries.sh dist` cross-compiles every platform into `dist`, and `node scripts/release/smoke.mjs --version 0.0.0-dev -- dist/crane-<os>-<arch>` runs a binary against the local Core stand-in.
+
+| Path | Contents |
+| --- | --- |
+| `cmd/crane/` | Entry point: flags, signals, exit codes |
+| `internal/agent/` | Configuration, the tunnel stream (`Connect`), local delivery and acknowledgement of one pushed request (`Handle`), and the loop with reconnect backoff, parallel deliveries and graceful stop (`RunLoop`) |
+| `deploy/` | `Dockerfile` (runtime image), `Dockerfile.bin` (binary-only image) and `nfpm.yaml` (Linux packages) |
+| `scripts/install.sh`, `scripts/install.ps1` | The checksum-verifying installers attached to each release |
+| `scripts/release/` | Builds the binaries and Linux packages, stages the images, resolves the tag and smoke-tests a build |
+| `tests/` | Install script and release policy tests, and the Node Core stand-in used by the smoke test |
+
+The Go tests run against a local Core stand-in and receiver over real sockets and cover the contract, push and parallel delivery, lease expiry, authentication failures, `5xx` backoff, silent and dropped tunnels, connections dropped mid-line and mid-acknowledgement, reconnects and graceful shutdown.
+
+Read the [contribution guidelines](https://github.com/payloadbay/.github/blob/master/CONTRIBUTING.md) before starting non-trivial work, and report suspected vulnerabilities through the [private security policy process](https://github.com/payloadbay/.github/security/policy).
+
+## License
+
+Crane is licensed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). An application that only receives webhooks from Crane is not covered by its license.

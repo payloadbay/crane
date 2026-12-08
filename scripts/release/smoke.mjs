@@ -1,8 +1,8 @@
-// Smoke test for a built Runner (binary, npm tarball install or container image) against the local Core stand-in.
+// Smoke test for a built Crane (binary or container image) against the local Core stand-in.
 //
 // Usage: node scripts/release/smoke.mjs [--version <expected>] -- <command> [arguments...]
 //
-// The command is started with the Runner environment pointing at the local Core stand-in and receiver. The test passes
+// The command is started with the Crane environment pointing at the local Core stand-in and receiver. The test passes
 // when the command prints the expected version, delivers one request to the receiver, reports its result to the
 // stand-in and, where the platform has graceful signals, exits 0 after SIGTERM. Nothing leaves the loopback interface.
 import { spawn } from "node:child_process";
@@ -46,7 +46,7 @@ if (expected) {
 }
 
 const help = await run(["--help"]);
-if ((await help.done) !== 0 || !/PAYLOADBAY_RUNNER_TOKEN/.test(help.output)) {
+if ((await help.done) !== 0 || !/PAYLOADBAY_CRANE_TOKEN/.test(help.output)) {
 	console.error("smoke: --help failed");
 	process.exit(1);
 }
@@ -56,26 +56,26 @@ const local = await receiver();
 let failed = false;
 try {
 	const delivery = server.enqueue({ method: "PUT", headers: { "content-type": "application/octet-stream" }, bodyBase64: Buffer.from([0, 255, 1, 2]).toString("base64") });
-	const runner = await run([], {
+	const crane = await run([], {
 		PAYLOADBAY_URL: `http://127.0.0.1:${server.port()}`,
-		PAYLOADBAY_RUNNER_TARGET: `http://127.0.0.1:${local.port()}/webhook`,
-		PAYLOADBAY_RUNNER_TOKEN: token,
-		PAYLOADBAY_RUNNER_POLL_INTERVAL_MS: "250",
-		PAYLOADBAY_RUNNER_GRACE_MS: "2000",
+		PAYLOADBAY_CRANE_TARGET: `http://127.0.0.1:${local.port()}/webhook`,
+		PAYLOADBAY_CRANE_TOKEN: token,
+		PAYLOADBAY_CRANE_RETRY_INTERVAL_MS: "250",
+		PAYLOADBAY_CRANE_GRACE_MS: "2000",
 	});
-	await Promise.race([until(() => server.state.acks.length > 0, 30000), runner.done.then((code) => Promise.reject(new Error(`the Runner exited early with code ${code}: ${runner.output}`)))]);
+	await Promise.race([until(() => server.state.acks.length > 0, 30000), crane.done.then((code) => Promise.reject(new Error(`the Crane exited early with code ${code}: ${crane.output}`)))]);
 	const [ack] = server.state.acks;
 	const [call] = local.calls;
 	if (ack.id !== delivery.id || ack.result.status !== 200) throw new Error("the delivery was not acknowledged with the receiver status");
 	if (!call || call.method !== "PUT" || call.url !== "/webhook" || !call.body.equals(Buffer.from([0, 255, 1, 2]))) throw new Error("the receiver did not get the original request bytes");
 	console.log("smoke: delivered and acknowledged");
-	if (runner.output.includes(token) || runner.output.includes(String(local.port()))) throw new Error("the Runner printed the token or the target");
-	runner.child.kill("SIGTERM");
-	const code = await Promise.race([runner.done, new Promise((resolve) => setTimeout(resolve, 15000, "timeout"))]);
+	if (crane.output.includes(token) || crane.output.includes(String(local.port()))) throw new Error("the Crane printed the token or the target");
+	crane.child.kill("SIGTERM");
+	const code = await Promise.race([crane.done, new Promise((resolve) => setTimeout(resolve, 15000, "timeout"))]);
 	if (process.platform === "win32") console.log("smoke: stopped (graceful signals are not available on Windows)");
-	else if (code !== 0) throw new Error(`the Runner did not exit 0 after SIGTERM (got ${code})`);
+	else if (code !== 0) throw new Error(`the Crane did not exit 0 after SIGTERM (got ${code})`);
 	else console.log("smoke: exited 0 after SIGTERM");
-	runner.child.kill("SIGKILL");
+	crane.child.kill("SIGKILL");
 } catch (error) {
 	console.error("smoke: " + error.message);
 	failed = true;

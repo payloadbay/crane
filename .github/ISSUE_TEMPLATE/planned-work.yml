@@ -57,7 +57,7 @@ body:
         - Integrations
         - Observability
         - Reliability
-        - Runner
+        - Crane
         - SDK
         - Security
         - Storage
