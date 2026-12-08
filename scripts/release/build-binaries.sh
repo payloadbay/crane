@@ -6,6 +6,7 @@
 # Targets are <os>-<arch> with arch x64 or arm64. Without arguments every released platform is built: Linux, macOS and
 # Windows, each for x64 and arm64. All of them cross-compile from one machine. The binaries are static (CGO disabled),
 # so one Linux binary runs on glibc and musl systems alike, and in a scratch image.
+# scripts/release/build-packages.sh then adds the Linux packages.
 # It also copies scripts/install.sh and scripts/install.ps1 into the output directory and lists them in SHA256SUMS.
 set -euo pipefail
 

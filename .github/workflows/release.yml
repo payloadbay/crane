@@ -96,10 +96,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build every platform with the version
+      - name: Install a pinned nfpm for the Linux packages
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
+      - name: Build every platform and the Linux packages with the version
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}" scripts/release/build-binaries.sh dist
+          VERSION="${RELEASE_TAG#v}" scripts/release/build-packages.sh dist
           cat dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -157,6 +160,34 @@ jobs:
             docker run --rm --network host -v "$PWD/dist/crane-linux-x64:/crane:ro" \
             -e PAYLOADBAY_URL -e PAYLOADBAY_CRANE_TARGET -e PAYLOADBAY_CRANE_TOKEN -e PAYLOADBAY_CRANE_POLL_INTERVAL_MS -e PAYLOADBAY_CRANE_GRACE_MS \
             node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 /crane
+
+  packages:
+    name: Install and run the Linux packages
+    needs: [binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+      - name: Install the .deb with dpkg and run it
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          sudo dpkg -i dist/payloadbay-crane_*_amd64.deb
+          test "$(/usr/bin/crane --version)" = "${RELEASE_TAG#v}"
+          sudo dpkg -r payloadbay-crane
+          test ! -e /usr/bin/crane
+      - name: Install the .rpm with dnf on Fedora and run it
+        run: |
+          set -euo pipefail
+          rpm=$(cd dist && ls payloadbay-crane-*.x86_64.rpm)
+          docker run --rm -v "$PWD/dist:/dist:ro" -e EXPECTED="${RELEASE_TAG#v}" -e RPM="$rpm" \
+            fedora:42@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814 \
+            sh -euc 'dnf install -y --disablerepo="*" "/dist/$RPM" > /dev/null && test "$(crane --version)" = "$EXPECTED"'
 
   image:
     name: Build and smoke-test the images (no push)
@@ -233,7 +264,7 @@ jobs:
 
   publish-binaries:
     name: Attach the binaries to the release (protected)
-    needs: [validate, binaries, smoke-binaries]
+    needs: [validate, binaries, smoke-binaries, packages]
     if: github.event_name == 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

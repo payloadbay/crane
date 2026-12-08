@@ -103,15 +103,34 @@ Both are multi-architecture (`linux/amd64`, `linux/arm64`) and carry an SBOM, bu
 
 ## Install
 
-Every release attaches one binary per platform, the install scripts and a `SHA256SUMS` file, all covered by a GitHub build provenance attestation.
+| System | Easiest way | Other ways |
+| --- | --- | --- |
+| macOS | Homebrew (planned) | [install script](#linux-and-macos), binary from the release |
+| Windows | winget (planned) | [install script](#windows), `.exe` from the release |
+| Debian, Ubuntu | `.deb` from the release | install script, Docker |
+| Fedora, RHEL | `.rpm` from the release | install script, Docker |
+| Other Linux, Alpine | install script | binary from the release, Docker |
 
-| Platform | File |
+### Downloads
+
+Every release on the [releases page](https://github.com/payloadbay/crane/releases) attaches these files, plus the install scripts and a `SHA256SUMS` file. All of them are covered by a GitHub build provenance attestation.
+
+| System | Files |
 | --- | --- |
-| Linux x64 / arm64 (glibc or musl) | `crane-linux-x64`, `crane-linux-arm64` |
-| macOS Apple silicon / Intel | `crane-darwin-arm64`, `crane-darwin-x64` |
 | Windows x64 / arm64 | `crane-windows-x64.exe`, `crane-windows-arm64.exe` |
+| macOS Apple silicon / Intel | `crane-darwin-arm64`, `crane-darwin-x64` |
+| Linux x64 / arm64, any distribution | `crane-linux-x64`, `crane-linux-arm64` |
+| Debian, Ubuntu | `payloadbay-crane_<version>_amd64.deb`, `payloadbay-crane_<version>_arm64.deb` |
+| Fedora, RHEL, openSUSE | `payloadbay-crane-<version>.x86_64.rpm`, `payloadbay-crane-<version>.aarch64.rpm` |
 
-The binaries are not code signed yet, so the checksum and the attestation are how you verify them.
+The `.deb` and `.rpm` packages install `/usr/bin/crane`:
+
+```sh
+sudo apt install ./payloadbay-crane_0.1.0~alpha.1_amd64.deb
+sudo dnf install ./payloadbay-crane-0.1.0~alpha.1.x86_64.rpm
+```
+
+The files are not code signed yet, so the checksum and the attestation are how you verify them. On macOS, a binary downloaded with a browser is quarantined by Gatekeeper and refuses to start; clear that with `xattr -d com.apple.quarantine crane-darwin-arm64`, or use the install script or `curl`, which do not set the quarantine flag. Signed and notarized macOS builds are planned together with Homebrew.
 
 ### Linux and macOS
 
@@ -162,18 +181,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Vers
 
 CI runs the script with PowerShell on Linux against a local fake release. It has not been run on Windows itself yet.
 
-### Package managers (planned)
+### Homebrew and winget (planned)
 
-Native packages are planned once the first stable release exists. Each one installs the same release binary and is fed by the release workflow:
+Both are planned once the first stable release exists, and the release workflow will update them on every release:
 
-| Channel | Platforms | Command once available |
-| --- | --- | --- |
-| Homebrew tap (`payloadbay/homebrew-tap`) | macOS, Linux | `brew install payloadbay/tap/crane` |
-| winget | Windows | `winget install PayloadBay.Crane` |
-| Scoop bucket | Windows | `scoop install payloadbay/crane` |
-| `.deb` and `.rpm` packages with a systemd unit | Linux | from the release assets |
+- **Homebrew** for macOS and Linux, from our own tap: `brew install payloadbay/tap/crane`
+- **winget** for Windows, which comes with Windows 10 and 11: `winget install PayloadBay.Crane`
 
-Until then, use the install scripts or the images. Crane is not published to npm.
+Until then, use the downloads, the install scripts or the images. Crane is not published to npm.
 
 ## Get a token
 
@@ -232,7 +247,7 @@ Core classifies the reported status like an HTTP target response: `2xx` succeeds
 
 A maintainer publishes a GitHub Release for a tag `vMAJOR.MINOR.PATCH`, optionally with `-alpha.N`, `-beta.N` or `-rc.N`, and marks suffixed versions as prereleases. The release notes are generated from the merged pull requests, grouped by label as configured in [`.github/release.yml`](.github/release.yml); review them and name any breaking change before publishing.
 
-Publishing starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It validates the tag, checks that the commit is on `master` and passed CI, builds the binaries for every platform with the version from the tag and smoke-tests each one against a local Core stand-in, including the Linux binary on Alpine. Two jobs then wait in the protected `release` environment for a reviewer: one attaches the binaries, install scripts and checksums to the release, the other pushes both images to GHCR from the same verified binaries. A published version is never replaced. Pull requests and manual runs build and test everything without publishing.
+Publishing starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It validates the tag, checks that the commit is on `master` and passed CI, builds the binaries for every platform with the version from the tag and smoke-tests each one against a local Core stand-in, including the Linux binary on Alpine. It also installs the `.deb` on Ubuntu and the `.rpm` on Fedora and runs them. Two jobs then wait in the protected `release` environment for a reviewer: one attaches the binaries, the `.deb` and `.rpm` packages, the install scripts and the checksums to the release, the other pushes both images to GHCR from the same verified binaries. A published version is never replaced. Pull requests and manual runs build and test everything without publishing.
 
 ## Development
 
@@ -252,9 +267,9 @@ bun run check     # gofmt, go vet, Go tests with the race detector and coverage,
 | --- | --- |
 | `cmd/crane/` | Entry point: flags, signals, exit codes |
 | `internal/agent/` | Configuration, one claim, local delivery and acknowledgement (`RunOnce`), and the polling loop with backoff and graceful stop (`RunLoop`) |
-| `deploy/` | `Dockerfile` (runtime image) and `Dockerfile.bin` (binary-only image) |
+| `deploy/` | `Dockerfile` (runtime image), `Dockerfile.bin` (binary-only image) and `nfpm.yaml` (Linux packages) |
 | `scripts/install.sh`, `scripts/install.ps1` | The checksum-verifying installers attached to each release |
-| `scripts/release/` | Builds the binaries, stages the images, resolves the tag and smoke-tests a build |
+| `scripts/release/` | Builds the binaries and Linux packages, stages the images, resolves the tag and smoke-tests a build |
 | `tests/` | Install script and release policy tests, and the Node Core stand-in used by the smoke test |
 
 The Go tests run against a local Core stand-in and receiver over real sockets and cover the contract, lease expiry, authentication failures, `5xx` backoff, connections dropped mid-claim and mid-acknowledgement, reconnects and graceful shutdown.

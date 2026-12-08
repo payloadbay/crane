@@ -45,7 +45,7 @@ test("RP02 only the publish jobs publish, and each needs the validation and the 
 	}
 
 	assert.equal(jobs.validate.if, "github.event_name == 'release'");
-	assert.deepEqual([jobs["publish-binaries"].needs].flat().sort(), ["binaries", "smoke-binaries", "validate"]);
+	assert.deepEqual([jobs["publish-binaries"].needs].flat().sort(), ["binaries", "packages", "smoke-binaries", "validate"]);
 	assert.deepEqual([jobs["publish-image"].needs].flat().sort(), ["binaries", "image", "validate"]);
 	assert.equal(jobs["publish-image"].steps.filter(pushing).length, 2);
 	assert.equal(Object.values(jobs).flatMap((job) => job.steps).filter(pushing).length, 2);
@@ -73,7 +73,7 @@ test("RP04 every action is pinned to a full commit SHA with a version comment", 
 
 test("RP05 permissions are minimal and elevated scopes exist only where needed", () => {
 	assert.deepEqual(workflow.permissions, { contents: "read" });
-	for (const name of ["binaries", "smoke-binaries", "image"]) assert.deepEqual(jobs[name].permissions, { contents: "read" }, name);
+	for (const name of ["binaries", "smoke-binaries", "packages", "image"]) assert.deepEqual(jobs[name].permissions, { contents: "read" }, name);
 	assert.deepEqual(jobs.validate.permissions, { contents: "read", checks: "read" });
 	assert.deepEqual(jobs["publish-binaries"].permissions, { contents: "write", "id-token": "write", attestations: "write" });
 	assert.deepEqual(jobs["publish-image"].permissions, { contents: "read", packages: "write", "id-token": "write", attestations: "write" });
@@ -134,6 +134,18 @@ test("RP08 the binaries cover every platform, are checksummed, attested and neve
 	assert.match(script, /cp scripts\/install\.sh scripts\/install\.ps1 "\$out\/"/);
 	assert.ok(statSync("scripts/release/build-binaries.sh").mode & 0o100, "the build script is executable");
 	assert.match(runs(jobs.binaries), /build-binaries\.sh dist/);
+	assert.match(runs(jobs.binaries), /go install github\.com\/goreleaser\/nfpm\/v2\/cmd\/nfpm@v\d+\.\d+\.\d+\n/, "nfpm is pinned to a release");
+	assert.match(runs(jobs.binaries), /build-packages\.sh dist/);
+	const packages = readFileSync("scripts/release/build-packages.sh", "utf8");
+	assert.match(packages, /for packager in deb rpm/);
+	assert.match(packages, />> SHA256SUMS/, "the packages are checksummed, attested and uploaded like the binaries");
+	assert.ok(statSync("scripts/release/build-packages.sh").mode & 0o100, "the package script is executable");
+	const nfpm = readFileSync("deploy/nfpm.yaml", "utf8");
+	assert.match(nfpm, /dst: \/usr\/bin\/crane\n/);
+	assert.match(nfpm, /license: AGPL-3\.0-only/);
+	assert.match(nfpm, /version_schema: semver/, "a prerelease sorts before its release in apt and dnf");
+	assert.match(runs(jobs.packages), /dpkg -i dist\/payloadbay-crane_\*_amd64\.deb/);
+	assert.match(runs(jobs.packages), /fedora:\d+@sha256:[0-9a-f]{64}/);
 	assert.ok(jobs.binaries.steps.some((step) => step.uses?.startsWith("actions/setup-go@") && step.with?.["go-version-file"] === "go.mod"));
 	assert.deepEqual(
 		jobs["smoke-binaries"].strategy.matrix.include.map((entry) => entry.target),
