@@ -1,7 +1,6 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { configuration } from "../src/agent.mjs";
 
 export const token = "pabc_" + "0123456789abcdef".repeat(4);
 export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -9,7 +8,9 @@ export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const errorBody = (code, message) => JSON.stringify({ error: { code, message, correlationId: randomUUID() } });
 
 /**
- * A local stand-in for the Core Crane transport (payloadbay/payloadbay packages/domain/src/crane.ts and the two
+ * A local stand-in for the Core Crane transport, used by the release smoke test (scripts/release/smoke.mjs); the Go tests
+ * have their own in internal/agent/support_test.go.
+ * It mirrors the Core Crane transport (payloadbay/payloadbay packages/domain/src/crane.ts and the two
  * /api/v1/crane routes), spoken over a real HTTP socket:
  *
  * - bearer `pabc_` + 64 hex only, otherwise 401 with the `{ error: { code, message, correlationId } }` envelope;
@@ -112,10 +113,6 @@ export async function receiver(handler = (_request, response) => response.writeH
 			await new Promise((resolve) => server.close(resolve));
 		},
 	};
-}
-
-export function settings(corePort, receiverPort, extra = {}) {
-	return configuration({ PAYLOADBAY_URL: "http://127.0.0.1:" + corePort, PAYLOADBAY_CRANE_TARGET: "http://127.0.0.1:" + receiverPort + "/webhook", PAYLOADBAY_CRANE_TOKEN: token, PAYLOADBAY_CRANE_POLL_INTERVAL_MS: "250", PAYLOADBAY_CRANE_MAX_BACKOFF_MS: "1000", ...extra });
 }
 
 export async function until(condition, timeout = 8000) {
