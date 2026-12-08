@@ -1,14 +1,16 @@
 name: Release
 
-# Pull requests and manual runs build and smoke-test the binaries, the npm package and the container image without
+# Pull requests and manual runs build and smoke-test the binaries and both container images without
 # publishing anything. Publishing is driven by a GitHub Release: publishing a release (not a draft) for a `v<semver>`
-# tag validates the tag, the target commit and its CI result, then the three `publish-*` jobs wait for a required
-# reviewer to approve the protected `release` environment (one review covers all three). A pull request, a tag push or
+# tag validates the tag, the target commit and its CI result, then the two `publish-*` jobs wait for a required
+# reviewer to approve the protected `release` environment (one review covers both). A pull request, a tag push or
 # a manual run never publishes.
 on:
   pull_request:
     paths:
-      - src/**
+      - cmd/**
+      - internal/**
+      - go.mod
       - package.json
       - deploy/**
       - scripts/release/**
@@ -28,8 +30,9 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/payloadbay/crane
-  # The version stamped into package.json for every artifact of this run. It is never committed: a release uses the tag,
-  # anything else uses a placeholder that cannot be published.
+  BIN_IMAGE: ghcr.io/payloadbay/crane-bin
+  # The version built into every artifact of this run. It is never committed: a release uses the tag, anything else uses
+  # a placeholder that cannot be published.
   RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || 'v0.0.0-ci' }}
 
 jobs:
@@ -45,13 +48,12 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       channel: ${{ steps.resolve.outputs.channel }}
       suffixes: ${{ steps.resolve.outputs.suffixes }}
-      npm_tag: ${{ steps.resolve.outputs.npm_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Validate the tag and the prerelease flag, and resolve the image tags and the npm dist-tag
+      - name: Validate the tag and the prerelease flag, and resolve the image tags
         id: resolve
         env:
           TAG: ${{ github.event.release.tag_name }}
@@ -90,17 +92,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          bun-version: 1.3.14
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22.23.5
-      - name: Stamp the version and build every platform
+          go-version-file: go.mod
+          cache: false
+      - name: Build every platform with the version
         run: |
           set -euo pipefail
-          npm pkg set "version=${RELEASE_TAG#v}"
-          scripts/release/build-binaries.sh dist
+          VERSION="${RELEASE_TAG#v}" scripts/release/build-binaries.sh dist
           cat dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -125,6 +124,7 @@ jobs:
           - { target: darwin-arm64, os: macos-15, file: crane-darwin-arm64 }
           - { target: darwin-x64, os: macos-15-intel, file: crane-darwin-x64 }
           - { target: windows-x64, os: windows-2025, file: crane-windows-x64.exe }
+          - { target: windows-arm64, os: windows-11-arm, file: crane-windows-arm64.exe }
     defaults:
       run:
         shell: bash
@@ -149,70 +149,20 @@ jobs:
           (cd dist && grep -F " ${FILE}" SHA256SUMS | "${sum[@]}")
           chmod +x "dist/${FILE}"
           node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- "./dist/${FILE}"
-      - name: Run the musl binary on Alpine
+      - name: Run the same static binary on Alpine (musl)
         if: matrix.target == 'linux-x64'
         run: |
           set -euo pipefail
-          chmod +x dist/crane-linux-x64-musl
           node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- \
-            docker run --rm --network host -v "$PWD/dist/crane-linux-x64-musl:/crane:ro" \
+            docker run --rm --network host -v "$PWD/dist/crane-linux-x64:/crane:ro" \
             -e PAYLOADBAY_URL -e PAYLOADBAY_CRANE_TARGET -e PAYLOADBAY_CRANE_TOKEN -e PAYLOADBAY_CRANE_POLL_INTERVAL_MS -e PAYLOADBAY_CRANE_GRACE_MS \
             node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 /crane
 
-  npm-package:
-    name: Pack and smoke-test the npm package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.3.14
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22.23.5
-      - name: Stamp the version and pack the tarball
-        run: |
-          set -euo pipefail
-          npm pkg set "version=${RELEASE_TAG#v}"
-          mkdir package-dist
-          npm pack --ignore-scripts --pack-destination package-dist
-          tarball=$(ls package-dist/*.tgz)
-          echo "Tarball contents:"
-          tar tzf "$tarball" | sort | tee package-dist/contents.txt
-          printf '%s\n' package/LICENSE package/README.md package/package.json package/src/agent.mjs package/src/cli.mjs package/src/loop.mjs | sort | diff - package-dist/contents.txt
-          rm package-dist/contents.txt
-      - name: Install the tarball with npm and run it
-        run: |
-          set -euo pipefail
-          tarball="$PWD/$(ls package-dist/*.tgz)"
-          install_dir="$RUNNER_TEMP/npm-install"
-          mkdir "$install_dir"
-          (cd "$install_dir" && npm init -y > /dev/null && npm install --ignore-scripts "$tarball")
-          node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- "$install_dir/node_modules/.bin/crane"
-      - name: Run the tarball with bunx
-        run: |
-          set -euo pipefail
-          tarball="$PWD/$(ls package-dist/*.tgz)"
-          cd "$RUNNER_TEMP"
-          test "$(bunx --package "$tarball" crane --version)" = "${RELEASE_TAG#v}"
-          cd "$GITHUB_WORKSPACE"
-          node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- bun src/cli.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: npm-package
-          path: package-dist/*.tgz
-          if-no-files-found: error
-          retention-days: 7
-
   image:
-    name: Build and smoke-test the image (no push)
+    name: Build and smoke-test the images (no push)
+    needs: [binaries]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -222,46 +172,64 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.5
-      - name: Stamp the version
-        run: npm pkg set "version=${RELEASE_TAG#v}"
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        if: github.event_name != 'pull_request'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+      - name: Stage the Linux binaries as the image build context
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          scripts/release/stage-images.sh dist
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build the amd64 image locally
+      - name: Build the amd64 runtime image locally
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
+          context: dist
           file: deploy/Dockerfile
           platforms: linux/amd64
           load: true
           push: false
           tags: crane:ci
-          cache-from: type=gha,scope=crane-amd64
-          cache-to: type=gha,scope=crane-amd64,mode=max
+      - name: Build the amd64 binary-only image locally
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: dist
+          file: deploy/Dockerfile.bin
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: crane-bin:ci
       - name: Verify the non-root runtime identity and the entrypoint
         run: |
           set -euo pipefail
           user=$(docker image inspect --format '{{.Config.User}}' crane:ci)
-          if [[ "$user" != 'node' ]]; then echo 'The runtime must use the non-root node identity.' >&2; exit 1; fi
+          if [[ "$user" != 'nonroot' ]]; then echo 'The runtime must use the non-root identity.' >&2; exit 1; fi
           entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' crane:ci)
-          if [[ "$entrypoint" != '["node","/opt/crane/src/cli.mjs"]' ]]; then echo "Unexpected entrypoint: $entrypoint" >&2; exit 1; fi
-      - name: Run the image against the local Core stand-in and stop it with SIGTERM
+          if [[ "$entrypoint" != '["/usr/local/bin/crane"]' ]]; then echo "Unexpected entrypoint: $entrypoint" >&2; exit 1; fi
+      - name: Run the runtime image against the local Core stand-in and stop it with SIGTERM
         run: |
           set -euo pipefail
           node scripts/release/smoke.mjs --version "${RELEASE_TAG#v}" -- \
             docker run --rm --network host \
             -e PAYLOADBAY_URL -e PAYLOADBAY_CRANE_TARGET -e PAYLOADBAY_CRANE_TOKEN -e PAYLOADBAY_CRANE_POLL_INTERVAL_MS -e PAYLOADBAY_CRANE_GRACE_MS \
             crane:ci
-      - name: Build the multi-architecture image without pushing
+      - name: Copy the binary out of the binary-only image into Alpine and run it there
+        run: |
+          set -euo pipefail
+          printf 'FROM crane-bin:ci AS crane\nFROM %s\nCOPY --from=crane /crane /usr/local/bin/crane\nENTRYPOINT ["/usr/local/bin/crane"]\n' \
+            'node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694' > "$RUNNER_TEMP/Dockerfile.consumer"
+          docker build --file "$RUNNER_TEMP/Dockerfile.consumer" --tag crane-consumer:ci "$RUNNER_TEMP"
+          test "$(docker run --rm crane-consumer:ci --version)" = "${RELEASE_TAG#v}"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: false
-          cache-from: type=gha,scope=crane-multiarch
-          cache-to: type=gha,scope=crane-multiarch,mode=max
+      - name: Build both multi-architecture images without pushing
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          for file in deploy/Dockerfile deploy/Dockerfile.bin; do
+            docker buildx build --platform linux/amd64,linux/arm64 --file "$file" dist
+          done
 
   publish-binaries:
     name: Attach the binaries to the release (protected)
@@ -313,44 +281,12 @@ jobs:
           find dist -type f ! -name SHA256SUMS -print0 | xargs -0 gh release upload "$TAG" --repo "$GITHUB_REPOSITORY"
           gh release upload "$TAG" dist/SHA256SUMS --repo "$GITHUB_REPOSITORY"
 
-  publish-npm:
-    name: Publish to npm (release, protected)
-    needs: [validate, npm-package]
-    if: github.event_name == 'release'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: release
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      VERSION: ${{ needs.validate.outputs.version }}
-      NPM_TAG: ${{ needs.validate.outputs.npm_tag }}
-    steps:
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22.23.5
-          registry-url: https://registry.npmjs.org
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: npm-package
-          path: package-dist
-      # Trusted publishing (OIDC) needs npm 11.5.1 or newer; the Node 22 release ships npm 10. No npm token is used.
-      - name: Install a pinned npm that supports trusted publishing
-        run: npm install --global npm@11.21.3
-      - name: Publish the tarball with provenance
-        run: |
-          set -euo pipefail
-          tarball=$(ls package-dist/*.tgz)
-          tar xzOf "$tarball" package/package.json | node -e 'const v = JSON.parse(require("fs").readFileSync(0, "utf8")).version; if (v !== process.env.VERSION) { console.error("The tarball version " + v + " is not " + process.env.VERSION); process.exit(1); }'
-          npm publish "$tarball" --tag "$NPM_TAG" --access public --provenance
-
   publish-image:
     name: Publish to GHCR (release, protected)
-    needs: [validate, image]
+    needs: [validate, binaries, image]
     if: github.event_name == 'release'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: read
@@ -364,17 +300,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version: 22.23.5
-      - name: Stamp the version and compose the image tag list
+          name: binaries
+          path: dist
+      - name: Stage the verified Linux binaries and compose the image tag lists
         id: tags
         run: |
           set -euo pipefail
-          npm pkg set "version=${VERSION}"
+          (cd dist && sha256sum -c SHA256SUMS)
+          scripts/release/stage-images.sh dist
           {
             echo 'app<<EOF_TAGS'
             while read -r suffix; do [[ -n "$suffix" ]] && echo "${IMAGE}:${suffix}"; done <<< "$SUFFIXES"
+            echo 'EOF_TAGS'
+            echo 'bin<<EOF_TAGS'
+            while read -r suffix; do [[ -n "$suffix" ]] && echo "${BIN_IMAGE}:${suffix}"; done <<< "$SUFFIXES"
             echo 'EOF_TAGS'
           } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -387,15 +328,17 @@ jobs:
       - name: Refuse to overwrite an already published version
         run: |
           set -euo pipefail
-          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" > /dev/null 2>&1; then
-            echo "${IMAGE}:${VERSION} already exists. A published version is never replaced; publish a new version instead." >&2
-            exit 1
-          fi
-      - name: Build and push the multi-architecture image with SBOM and provenance
+          for image in "$IMAGE" "$BIN_IMAGE"; do
+            if docker buildx imagetools inspect "${image}:${VERSION}" > /dev/null 2>&1; then
+              echo "${image}:${VERSION} already exists. A published version is never replaced; publish a new version instead." >&2
+              exit 1
+            fi
+          done
+      - name: Build and push the multi-architecture runtime image with SBOM and provenance
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
+          context: dist
           file: deploy/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
@@ -408,23 +351,50 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=AGPL-3.0-only
             org.opencontainers.image.title=Payload Bay Crane
-      - name: Attest build provenance for the image digest
+      - name: Attest build provenance for the runtime image digest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+      - name: Build and push the multi-architecture binary-only image with SBOM and provenance
+        id: push-bin
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: dist
+          file: deploy/Dockerfile.bin
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ steps.tags.outputs.bin }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.title=Payload Bay Crane binary
+      - name: Attest build provenance for the binary-only image digest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.BIN_IMAGE }}
+          subject-digest: ${{ steps.push-bin.outputs.digest }}
+          push-to-registry: true
       - name: Record the published coordinates
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
+          BIN_DIGEST: ${{ steps.push-bin.outputs.digest }}
           TAGS: ${{ steps.tags.outputs.app }}
+          BIN_TAGS: ${{ steps.tags.outputs.bin }}
         run: |
           {
             echo "Published ${IMAGE}@${DIGEST}"
+            echo "Published ${BIN_IMAGE}@${BIN_DIGEST}"
             echo
             echo 'Image tags:'
             echo '```text'
             echo "$TAGS"
+            echo "$BIN_TAGS"
             echo '```'
-            echo 'Set the package visibility to public once.'
+            echo 'Set the visibility of both packages to public once.'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -3,7 +3,7 @@
 Install the standalone Payload Bay Crane for Windows from a GitHub Release, verifying its checksum first.
 
 .DESCRIPTION
-Downloads crane-windows-x64.exe and SHA256SUMS from
+Downloads crane-windows-x64.exe (crane-windows-arm64.exe on ARM64) and SHA256SUMS from
 https://github.com/<Repo>/releases/download/<tag>/ over HTTPS (TLS 1.2), checks the binary against SHA256SUMS BEFORE
 installing (a mismatch or a missing entry aborts and deletes everything), then installs it atomically as
 crane.exe. It needs no administrator rights, does not change PATH (it prints the command to do so) and
@@ -53,7 +53,8 @@ $StableTagRegex = '^v[0-9]+\.[0-9]+\.[0-9]+$'
 $RepoRegex = '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
 $NameRegex = '^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$'
 $LocalUrlRegex = '^http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9._/-]*)?$'
-$Asset = 'crane-windows-x64.exe'
+# A 32-bit PowerShell on 64-bit Windows reports the real architecture in PROCESSOR_ARCHITEW6432.
+$Asset = if ($env:PROCESSOR_ARCHITEW6432 -eq 'ARM64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'crane-windows-arm64.exe' } else { 'crane-windows-x64.exe' }
 
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("install.ps1: error: $Message")

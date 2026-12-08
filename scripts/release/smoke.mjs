@@ -1,4 +1,4 @@
-// Smoke test for a built Crane (binary, npm tarball install or container image) against the local Core stand-in.
+// Smoke test for a built Crane (binary or container image) against the local Core stand-in.
 //
 // Usage: node scripts/release/smoke.mjs [--version <expected>] -- <command> [arguments...]
 //

@@ -19,14 +19,14 @@ const pushing = (step) => step.with?.push === true || step.with?.push === "true"
 test("RP01 the workflow builds on pull requests, publishes only on a published release and keeps manual runs as a dry run", () => {
 	assert.deepEqual(workflow.on.release.types, ["published"]);
 	assert.equal(workflow.on.push, undefined);
-	assert.ok(workflow.on.pull_request.paths.includes("deploy/**"));
+	for (const entry of ["deploy/**", "cmd/**", "internal/**", "go.mod"]) assert.ok(workflow.on.pull_request.paths.includes(entry), entry);
 	assert.ok(workflow.on.pull_request.paths.includes("scripts/release/**"));
 	assert.ok(workflow.on.pull_request.paths.includes(path));
 	assert.ok("workflow_dispatch" in workflow.on);
 	assert.equal(workflow.on.workflow_dispatch ?? null, null, "a manual run takes no inputs and cannot ask to publish");
 	assert.doesNotMatch(source, /inputs\./);
 	assert.doesNotMatch(source, /pull_request_target/);
-	assert.deepEqual(publishers.sort(), ["publish-binaries", "publish-image", "publish-npm"]);
+	assert.deepEqual(publishers.sort(), ["publish-binaries", "publish-image"]);
 });
 
 test("RP02 only the publish jobs publish, and each needs the validation and the protected environment", () => {
@@ -46,10 +46,9 @@ test("RP02 only the publish jobs publish, and each needs the validation and the 
 
 	assert.equal(jobs.validate.if, "github.event_name == 'release'");
 	assert.deepEqual([jobs["publish-binaries"].needs].flat().sort(), ["binaries", "smoke-binaries", "validate"]);
-	assert.deepEqual([jobs["publish-npm"].needs].flat().sort(), ["npm-package", "validate"]);
-	assert.deepEqual([jobs["publish-image"].needs].flat().sort(), ["image", "validate"]);
-	assert.equal(jobs["publish-image"].steps.filter(pushing).length, 1);
-	assert.equal(Object.values(jobs).flatMap((job) => job.steps).filter(pushing).length, 1);
+	assert.deepEqual([jobs["publish-image"].needs].flat().sort(), ["binaries", "image", "validate"]);
+	assert.equal(jobs["publish-image"].steps.filter(pushing).length, 2);
+	assert.equal(Object.values(jobs).flatMap((job) => job.steps).filter(pushing).length, 2);
 });
 
 test("RP03 validation checks the tag, the prerelease flag, master history and the CI result", () => {
@@ -74,64 +73,73 @@ test("RP04 every action is pinned to a full commit SHA with a version comment", 
 
 test("RP05 permissions are minimal and elevated scopes exist only where needed", () => {
 	assert.deepEqual(workflow.permissions, { contents: "read" });
-	for (const name of ["binaries", "smoke-binaries", "npm-package", "image"]) assert.deepEqual(jobs[name].permissions, { contents: "read" }, name);
+	for (const name of ["binaries", "smoke-binaries", "image"]) assert.deepEqual(jobs[name].permissions, { contents: "read" }, name);
 	assert.deepEqual(jobs.validate.permissions, { contents: "read", checks: "read" });
 	assert.deepEqual(jobs["publish-binaries"].permissions, { contents: "write", "id-token": "write", attestations: "write" });
-	assert.deepEqual(jobs["publish-npm"].permissions, { contents: "read", "id-token": "write" });
 	assert.deepEqual(jobs["publish-image"].permissions, { contents: "read", packages: "write", "id-token": "write", attestations: "write" });
 	assert.equal([...source.matchAll(/packages: write/g)].length, 1);
 	assert.equal([...source.matchAll(/contents: write/g)].length, 1);
-	assert.equal([...source.matchAll(/id-token: write/g)].length, 3);
+	assert.equal([...source.matchAll(/id-token: write/g)].length, 2);
 	assert.equal([...source.matchAll(/attestations: write/g)].length, 2);
 	for (const job of Object.values(jobs)) for (const step of job.steps) if (step.uses?.startsWith("actions/checkout@")) assert.equal(step.with?.["persist-credentials"], false);
 });
 
-test("RP06 npm publishing uses OIDC trusted publishing with provenance, a dist-tag and no stored token", () => {
+test("RP06 nothing is published to npm and no registry token is stored", () => {
 	assert.doesNotMatch(source, /secrets\.|NPM_TOKEN|NODE_AUTH_TOKEN|_authToken/);
-	const publish = jobs["publish-npm"];
-	assert.match(runs(publish), /npm publish "\$tarball" --tag "\$NPM_TAG" --access public --provenance/);
-	assert.match(runs(publish), /npm install --global npm@11\.\d+\.\d+\b/);
-	assert.equal(publish.env.NPM_TAG, "${{ needs.validate.outputs.npm_tag }}");
-	assert.equal(source.match(/npm publish/g).length, 1);
-	assert.match(runs(jobs["npm-package"]), /npm pack --ignore-scripts/);
-	assert.doesNotMatch(source, /npm publish[^\n]*--tag latest/);
+	assert.doesNotMatch(source, /npm (publish|pack)|registry\.npmjs\.org/);
+	assert.equal(pkg.private, true, "package.json holds development tooling only and must never be published");
 });
 
-test("RP07 the image is multi-architecture with SBOM, provenance, attestation and OCI labels, and never an unconditional latest", () => {
+test("RP07 both images are multi-architecture with SBOM, provenance, attestation and OCI labels, and never an unconditional latest", () => {
 	const publish = jobs["publish-image"];
-	const [push] = publish.steps.filter(pushing);
-	assert.equal(push.with.file, "deploy/Dockerfile");
-	assert.equal(push.with.tags, "${{ steps.tags.outputs.app }}");
-	assert.equal(push.with.platforms, "linux/amd64,linux/arm64");
-	assert.equal(push.with.sbom, true);
-	assert.equal(push.with.provenance, "mode=max");
-	for (const label of ["source", "version", "revision", "licenses"]) assert.match(push.with.labels, new RegExp(`org\\.opencontainers\\.image\\.${label}=`));
-	assert.match(push.with.labels, /licenses=AGPL-3\.0-only/);
-	assert.match(push.with.labels, /version=\$\{\{ needs\.validate\.outputs\.version \}\}/);
-	assert.equal(publish.steps.filter((step) => step.uses?.startsWith("actions/attest-build-provenance@") && step.with?.["push-to-registry"] === true).length, 1);
+	const pushes = publish.steps.filter(pushing);
+	assert.deepEqual(pushes.map((push) => [push.with.file, push.with.tags]), [
+		["deploy/Dockerfile", "${{ steps.tags.outputs.app }}"],
+		["deploy/Dockerfile.bin", "${{ steps.tags.outputs.bin }}"],
+	]);
+	for (const push of pushes) {
+		assert.equal(push.with.context, "dist", "the images are built from the verified release binaries only");
+		assert.equal(push.with.platforms, "linux/amd64,linux/arm64");
+		assert.equal(push.with.sbom, true);
+		assert.equal(push.with.provenance, "mode=max");
+		for (const label of ["source", "version", "revision", "licenses"]) assert.match(push.with.labels, new RegExp(`org\\.opencontainers\\.image\\.${label}=`));
+		assert.match(push.with.labels, /licenses=AGPL-3\.0-only/);
+		assert.match(push.with.labels, /version=\$\{\{ needs\.validate\.outputs\.version \}\}/);
+	}
+	const attestations = publish.steps.filter((step) => step.uses?.startsWith("actions/attest-build-provenance@") && step.with?.["push-to-registry"] === true);
+	assert.deepEqual(attestations.map((step) => [step.with["subject-name"], step.with["subject-digest"]]), [
+		["${{ env.IMAGE }}", "${{ steps.push.outputs.digest }}"],
+		["${{ env.BIN_IMAGE }}", "${{ steps.push-bin.outputs.digest }}"],
+	]);
+	assert.match(runs(publish), /sha256sum -c SHA256SUMS/);
+	assert.match(runs(publish), /stage-images\.sh dist/);
 	assert.match(source, /IMAGE: ghcr\.io\/payloadbay\/crane\n/);
+	assert.match(source, /BIN_IMAGE: ghcr\.io\/payloadbay\/crane-bin\n/);
 	assert.doesNotMatch(source, /latest/, "latest is decided only by resolve-release.sh");
-	assert.match(runs(publish), /imagetools inspect .* already exists/s);
+	assert.match(runs(publish), /for image in "\$IMAGE" "\$BIN_IMAGE".*already exists/s);
 	const build = jobs.image;
-	assert.ok(build.steps.some((step) => step.with?.load === true && !pushing(step)));
-	assert.ok(build.steps.some((step) => step.if === "github.event_name != 'pull_request'" && step.with?.platforms === "linux/amd64,linux/arm64" && !pushing(step)));
+	assert.deepEqual(build.steps.filter((step) => step.with?.load === true && !pushing(step)).map((step) => step.with.file), ["deploy/Dockerfile", "deploy/Dockerfile.bin"]);
+	assert.ok(build.steps.some((step) => step.if === "github.event_name != 'pull_request'" && /--platform linux\/amd64,linux\/arm64/.test(step.run ?? "") && !/--push/.test(step.run)));
 	assert.match(runs(build), /smoke\.mjs/);
+	assert.match(runs(build), /COPY --from=crane \/crane/, "the binary-only image is checked the way it is meant to be used");
 });
 
 test("RP08 the binaries cover every platform, are checksummed, attested and never replace published assets", () => {
 	const script = readFileSync("scripts/release/build-binaries.sh", "utf8");
-	for (const target of ["linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl", "darwin-arm64", "darwin-x64", "windows-x64"]) assert.match(script, new RegExp(`\\b${target}\\b`));
-	assert.match(script, /--no-compile-autoload-dotenv/);
-	assert.match(script, /--no-compile-autoload-bunfig/);
+	for (const target of ["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64"]) assert.match(script, new RegExp(`\\b${target}\\b`));
+	assert.match(script, /CGO_ENABLED=0 /, "the binaries are static, so one Linux build runs on glibc, musl and scratch");
+	assert.match(script, /-trimpath -buildvcs=false/);
+	assert.match(script, /-X main\.version=\$\{version\}/);
 	assert.match(script, /sha256sum crane-\* install\.sh install\.ps1 > SHA256SUMS/);
 	assert.match(script, /cp scripts\/install\.sh scripts\/install\.ps1 "\$out\/"/);
 	assert.ok(statSync("scripts/release/build-binaries.sh").mode & 0o100, "the build script is executable");
 	assert.match(runs(jobs.binaries), /build-binaries\.sh dist/);
-	assert.ok(jobs.binaries.steps.some((step) => step.uses?.startsWith("oven-sh/setup-bun@") && step.with?.["bun-version"] === pkg.packageManager.replace("bun@", "")));
+	assert.ok(jobs.binaries.steps.some((step) => step.uses?.startsWith("actions/setup-go@") && step.with?.["go-version-file"] === "go.mod"));
 	assert.deepEqual(
 		jobs["smoke-binaries"].strategy.matrix.include.map((entry) => entry.target),
-		["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64", "windows-x64"],
+		["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64"],
 	);
+	assert.match(runs(jobs["smoke-binaries"]), /dist\/crane-linux-x64:\/crane:ro/, "the static Linux binary is also run on Alpine");
 	const publish = jobs["publish-binaries"];
 	assert.ok(publish.steps.some((step) => step.uses?.startsWith("actions/attest-build-provenance@") && step.with?.["subject-path"] === "dist/*"));
 	assert.match(runs(publish), /sha256sum -c SHA256SUMS/);
@@ -143,33 +151,30 @@ test("RP08 the binaries cover every platform, are checksummed, attested and neve
 	assert.ok(runs(publish).indexOf("! -name SHA256SUMS") < runs(publish).indexOf("dist/SHA256SUMS"), "the checksums are uploaded last");
 });
 
-test("RP09 the package is publishable, carries a bin with a shebang and ships only an allowlist, with the version set at publish time", () => {
-	assert.equal(pkg.name, "@payloadbay/crane");
-	assert.notEqual(pkg.private, true, "a private package cannot be published");
+test("RP09 package.json is private development tooling, and the version is set from the tag at build time and never committed", () => {
+	assert.equal(pkg.private, true);
 	assert.equal(pkg.version, undefined, "the version is stamped from the release tag and never committed");
-	assert.deepEqual(pkg.bin, { "crane": "src/cli.mjs" });
-	assert.match(readFileSync("src/cli.mjs", "utf8"), /^#!\/usr\/bin\/env node\n/);
-	assert.ok(statSync("src/cli.mjs").mode & 0o100, "the bin file is executable");
-	assert.deepEqual(pkg.files, ["src/", "LICENSE", "README.md"]);
-	assert.deepEqual(pkg.publishConfig, { access: "public", provenance: true });
-	assert.equal(pkg.engines.node, ">=22.23.5");
+	for (const field of ["bin", "files", "publishConfig", "dependencies"]) assert.equal(pkg[field], undefined, field);
 	assert.equal(pkg.license, "AGPL-3.0-only");
-	assert.equal(pkg.dependencies, undefined, "the Crane has no runtime dependencies");
-	assert.ok(!pkg.scripts.prepublishOnly && !pkg.scripts.postinstall && !pkg.scripts.install && !pkg.scripts.preinstall, "no lifecycle script runs on a consumer's install");
 	assert.match(pkg.scripts.prepare, /\|\| true$/, "prepare must not fail where the development hook is not installed");
-	assert.match(source, /npm pkg set "version=\$\{RELEASE_TAG#v\}"/);
-	assert.match(runs(jobs["npm-package"]), /diff - package-dist\/contents\.txt/);
+	assert.match(runs(jobs["binaries"]), /VERSION="\$\{RELEASE_TAG#v\}" scripts\/release\/build-binaries\.sh dist/);
+	assert.match(readFileSync("cmd/crane/main.go", "utf8"), /^var version = "development"$/m);
 });
 
-test("RP10 the image is a pinned non-root Node image that runs the CLI directly as PID 1 and exposes nothing", () => {
-	const dockerfile = readFileSync("deploy/Dockerfile", "utf8");
-	assert.match(dockerfile, /^FROM node:22\.23\.5-alpine@sha256:[0-9a-f]{64}$/m);
-	assert.match(dockerfile, /^USER node$/m);
-	assert.match(dockerfile, /^ENTRYPOINT \["node", "\/opt\/crane\/src\/cli\.mjs"\]$/m);
-	assert.doesNotMatch(dockerfile, /^(EXPOSE|CMD|RUN|ADD)\b/m);
-	assert.doesNotMatch(dockerfile, /latest/);
-	assert.match(readFileSync("deploy/Dockerfile.dockerignore", "utf8"), /^\*$/m);
-	assert.match(source, /node:22\.23\.5-alpine@sha256:[0-9a-f]{64}/);
+test("RP10 the runtime image is a pinned distroless non-root image, the binary-only image is scratch, and both hold only the release binary", () => {
+	const runtime = readFileSync("deploy/Dockerfile", "utf8");
+	assert.match(runtime, /^FROM gcr\.io\/distroless\/static-debian12:nonroot@sha256:[0-9a-f]{64}$/m);
+	assert.match(runtime, /^USER nonroot$/m);
+	assert.match(runtime, /^ENTRYPOINT \["\/usr\/local\/bin\/crane"\]$/m);
+	const bin = readFileSync("deploy/Dockerfile.bin", "utf8");
+	assert.match(bin, /^FROM scratch$/m);
+	assert.match(bin, /^COPY --chmod=0755 image\/\$\{TARGETARCH\}\/crane \/crane$/m);
+	for (const dockerfile of [runtime, bin]) {
+		assert.doesNotMatch(dockerfile, /^(EXPOSE|CMD|RUN|ADD)\b/m);
+		assert.doesNotMatch(dockerfile, /latest/);
+		assert.equal([...dockerfile.matchAll(/^FROM /gm)].length, 1, "no build stage: the images reuse the attested release binaries");
+	}
+	for (const file of ["deploy/Dockerfile.dockerignore", "deploy/Dockerfile.bin.dockerignore"]) assert.deepEqual(readFileSync(file, "utf8").trim().split("\n"), ["*", "!image/"], file);
 });
 
 function resolve(tag, prerelease, existing = []) {
@@ -181,7 +186,6 @@ function resolve(tag, prerelease, existing = []) {
 		stderr: result.stderr,
 		version: text.match(/^version=(.*)$/m)?.[1] ?? "",
 		channel: text.match(/^channel=(.*)$/m)?.[1] ?? "",
-		npmTag: text.match(/^npm_tag=(.*)$/m)?.[1] ?? "",
 		suffixes: (text.match(/suffixes<<EOF_SUFFIXES\n([\s\S]*?)\nEOF_SUFFIXES/)?.[1] ?? "").split("\n").filter(Boolean),
 	};
 }
@@ -191,31 +195,27 @@ test("RP11 the first alpha is the exact version plus the alpha channel and never
 	assert.equal(first.status, 0);
 	assert.equal(first.version, "0.1.0-alpha.1");
 	assert.equal(first.channel, "alpha");
-	assert.equal(first.npmTag, "alpha");
 	assert.deepEqual(first.suffixes, ["0.1.0-alpha.1", "alpha"]);
 	assert.deepEqual(resolve("v1.0.0-beta.2", true).suffixes, ["1.0.0-beta.2", "beta"]);
 	assert.deepEqual(resolve("v1.0.0-rc.1", true).suffixes, ["1.0.0-rc.1", "rc"]);
 });
 
-test("RP12 a stable release moves minor, major and latest only when it is the newest in that line, and the npm dist-tag follows", () => {
+test("RP12 a stable release moves minor, major and latest only when it is the newest in that line", () => {
 	const stable = resolve("v1.2.3", false, ["v1.2.3", "v1.2.2", "v1.1.9", "v0.9.0"]);
 	assert.deepEqual(stable.suffixes, ["1.2.3", "1.2", "1", "latest"]);
-	assert.equal(stable.npmTag, "latest");
 	assert.deepEqual(resolve("v1.2.3", false, ["v1.2.3", "v1.2.4"]).suffixes, ["1.2.3"]);
-	assert.equal(resolve("v1.2.3", false, ["v1.2.3", "v1.2.4"]).npmTag, "release-1.2");
 	assert.deepEqual(resolve("v1.1.9", false, ["v1.1.9", "v1.2.0"]).suffixes, ["1.1.9", "1.1"]);
 	assert.deepEqual(resolve("v1.9.9", false, ["v1.9.9", "v2.0.0"]).suffixes, ["1.9.9", "1.9", "1"]);
 	assert.deepEqual(resolve("v2.0.0", false, ["v2.0.0", "v1.9.9", "v2.0.0-rc.1"]).suffixes, ["2.0.0", "2.0", "2", "latest"]);
 	assert.deepEqual(resolve("v1.0.0", false).suffixes, ["1.0.0", "1.0", "1", "latest"]);
 });
 
-test("RP13 an older prerelease does not take over its channel, and no prerelease ever gets latest, a floating tag or the latest dist-tag", () => {
+test("RP13 an older prerelease does not take over its channel, and no prerelease ever gets latest or a floating tag", () => {
 	assert.deepEqual(resolve("v0.1.0-alpha.1", true, ["v0.1.0-alpha.1", "v0.1.0-alpha.2"]).suffixes, ["0.1.0-alpha.1"]);
 	assert.deepEqual(resolve("v0.2.0-alpha.1", true, ["v0.1.0-alpha.9", "v0.2.0-alpha.1", "v1.0.0"]).suffixes, ["0.2.0-alpha.1", "alpha"]);
 	for (const tag of ["v0.1.0-alpha.1", "v1.0.0-beta.1", "v1.0.0-rc.3"]) {
 		const result = resolve(tag, true, [tag, "v0.0.1"]);
 		assert.ok(!result.suffixes.some((suffix) => suffix === "latest" || /^\d+(\.\d+)?$/.test(suffix)));
-		assert.notEqual(result.npmTag, "latest");
 	}
 });
 

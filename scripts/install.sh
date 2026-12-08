@@ -17,7 +17,7 @@
 #              Also run `gh attestation verify` on the binary (needs the GitHub CLI; the install fails if gh is
 #              missing or the attestation does not verify).
 #
-# What it does: it detects the OS, the CPU and glibc or musl, downloads the matching binary and SHA256SUMS from
+# What it does: it detects the OS and the CPU, downloads the matching binary and SHA256SUMS from
 # https://github.com/<repo>/releases/download/<tag>/ over HTTPS, checks the binary against SHA256SUMS BEFORE
 # installing (a mismatch or a missing entry aborts and deletes everything), then installs it atomically with mode
 # 0755. The only downloaded file it ever executes is the installed binary, once, with --version.
@@ -187,22 +187,8 @@ case $cpu in
   *) die "unsupported CPU architecture: $cpu (supported: x86_64, arm64)" ;;
 esac
 
-libc=''
-if [ "$os" = 'linux' ]; then
-  libc=glibc
-  # Alpine and other musl systems ship /lib/ld-musl-*; otherwise ask ldd (musl prints its banner on stderr).
-  for loader in /lib/ld-musl-*; do
-    if [ -e "$loader" ]; then libc=musl; fi
-  done
-  if [ "$libc" = 'glibc' ] && have ldd; then
-    case $(ldd --version 2>&1 || true) in
-      *[Mm]usl*) libc=musl ;;
-    esac
-  fi
-fi
 
 asset="${BIN_NAME}-${os}-${arch}"
-if [ "$libc" = 'musl' ]; then asset="${asset}-musl"; fi
 
 # Pick a downloader.
 if have curl; then
@@ -261,7 +247,7 @@ sums_url="${base_url}/${tag}/SHA256SUMS"
 if [ "$dry_run" = 1 ]; then
   say "Dry run: nothing will be downloaded or installed."
   say "  release:     ${repo} ${tag}"
-  say "  platform:    ${os} ${arch}${libc:+ (${libc})}"
+  say "  platform:    ${os} ${arch}"
   say "  binary:      ${asset_url}"
   say "  checksums:   ${sums_url}"
   say "  install to:  ${target} (mode 0755)"
@@ -290,7 +276,7 @@ say "Installing ${name} ${tag} (${asset})"
 fetch "$sums_url" "$tmp/SHA256SUMS" || die "could not download ${sums_url}"
 fetch "$asset_url" "$tmp/$asset" || die "could not download ${asset_url} (is there a ${asset} build for ${tag}?)"
 
-# Look the file up by its exact name; linux-x64 must never match linux-x64-musl.
+# Look the file up by its exact name, never by a prefix.
 expected=$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1 }' "$tmp/SHA256SUMS")
 case $expected in
   '') die "SHA256SUMS has no entry for ${asset}; nothing was installed" ;;
@@ -321,8 +307,5 @@ say "Installed ${target}"
 if installed_version=$("$target" --version 2>&1); then
   say "${name} ${installed_version}"
 else
-  if [ "$libc" = 'musl' ]; then
-    warn 'hint: the musl binary needs libstdc++ and libgcc at run time; on Alpine run: apk add --no-cache libstdc++ libgcc'
-  fi
-  die "${target} was installed but '--version' failed; it may not match this platform (${os} ${arch}${libc:+ ${libc}})"
+  die "${target} was installed but '--version' failed; it may not match this platform (${os} ${arch})"
 fi

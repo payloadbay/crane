@@ -1,0 +1,41 @@
+# Categories for GitHub's generated release notes. Each pull request is listed once, under the first category whose
+# labels it carries. Review and edit the notes, and name any breaking change, before publishing a release.
+changelog:
+  exclude:
+    labels:
+      - quality:rejected
+    authors:
+      - dependabot
+      - renovate
+  categories:
+    - title: Breaking changes
+      labels:
+        - breaking change
+    - title: Security
+      labels:
+        - area:security
+    - title: Features
+      labels:
+        - feature
+    - title: Improvements
+      labels:
+        - improvement
+    - title: Fixes
+      labels:
+        - bug
+    - title: Documentation
+      labels:
+        - documentation
+        - area:docs
+    - title: Dependencies
+      labels:
+        - dependencies
+    - title: Maintenance and delivery
+      labels:
+        - maintenance
+        - tests
+        - area:infrastructure
+        - area:delivery
+    - title: Other changes
+      labels:
+        - "*"

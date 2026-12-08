@@ -98,7 +98,7 @@ test("IN01 the script passes sh -n and, when shellcheck is installed, shellcheck
 
 test("IN02 a verified binary is installed atomically with mode 0755 and its --version is printed", async () => {
 	const asset = "crane-linux-x64";
-	const r = await install(["--version", tag], { routes: release({ [asset]: fakeBinary(), "crane-linux-x64-musl": "other" }), prepare: ({ dir }) => writeFileSync(join(dir, "crane"), "old") });
+	const r = await install(["--version", tag], { routes: release({ [asset]: fakeBinary(), "crane-linux-x64-old": "other" }), prepare: ({ dir }) => writeFileSync(join(dir, "crane"), "old") });
 	try {
 		assert.equal(r.status, 0, r.stderr);
 		assert.equal(readFileSync(r.installed, "utf8"), fakeBinary());
@@ -128,7 +128,7 @@ test("IN03 a checksum mismatch aborts, installs nothing, keeps an existing binar
 
 test("IN04 a missing checksum entry and a missing asset both abort without installing", async () => {
 	const asset = "crane-linux-x64";
-	const noEntry = await install(["--version", tag], { routes: release({ [asset]: fakeBinary() }, `${sha("x")}  crane-linux-x64-musl\n${sha("y")}  other-file\n`) });
+	const noEntry = await install(["--version", tag], { routes: release({ [asset]: fakeBinary() }, `${sha("x")}  crane-linux-x64-old\n${sha("y")}  other-file\n`) });
 	const noAsset = await install(["--version", tag], { routes: { [`/${tag}/SHA256SUMS`]: sumsFor({ [asset]: fakeBinary() }) } });
 	try {
 		assert.equal(noEntry.status, 1);
@@ -189,18 +189,16 @@ test("IN06 unsupported systems are refused, and Windows points at the release as
 	}
 });
 
-test("IN07 the asset follows the detected OS, CPU and libc (musl via a stubbed ldd, arm64, macOS)", async () => {
-	const hostIsMusl = existsSync("/lib") && readdirSync("/lib").some((name) => name.startsWith("ld-musl-"));
+test("IN07 the asset follows the detected OS and CPU, and Linux needs no libc choice (static binary)", async () => {
 	const cases = [
-		[{ uname: { s: "Linux", m: "x86_64" }, ldd: "echo 'musl libc (x86_64)' >&2; exit 1" }, "crane-linux-x64-musl"],
-		[{ uname: { s: "Linux", m: "aarch64" }, ldd: "echo 'musl libc (aarch64)' >&2; exit 1" }, "crane-linux-arm64-musl"],
-		[{ uname: { s: "Linux", m: "aarch64" } }, hostIsMusl ? "crane-linux-arm64-musl" : "crane-linux-arm64"],
+		[{ uname: { s: "Linux", m: "x86_64" }, ldd: "echo 'musl libc (x86_64)' >&2; exit 1" }, "crane-linux-x64"],
+		[{ uname: { s: "Linux", m: "aarch64" } }, "crane-linux-arm64"],
 		[{ uname: { s: "Darwin", m: "arm64" } }, "crane-darwin-arm64"],
 		[{ uname: { s: "Darwin", m: "x86_64" } }, "crane-darwin-x64"],
 	];
 	for (const [platform, asset] of cases) {
 		// Serve every platform's file so that a wrong pick is caught by the requested path, not by a 404.
-		const files = Object.fromEntries(["linux-x64", "linux-x64-musl", "linux-arm64", "linux-arm64-musl", "darwin-arm64", "darwin-x64"].map((name) => [`crane-${name}`, fakeBinary()]));
+		const files = Object.fromEntries(["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"].map((name) => [`crane-${name}`, fakeBinary()]));
 		const r = await install(["--version", tag], { platform, routes: release(files) });
 		try {
 			assert.equal(r.status, 0, r.stderr);
