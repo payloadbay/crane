@@ -26,7 +26,7 @@ test("RP01 the workflow builds on pull requests, publishes only on a published r
 	assert.equal(workflow.on.workflow_dispatch ?? null, null, "a manual run takes no inputs and cannot ask to publish");
 	assert.doesNotMatch(source, /inputs\./);
 	assert.doesNotMatch(source, /pull_request_target/);
-	assert.deepEqual(publishers.sort(), ["publish-binaries", "publish-image"]);
+	assert.deepEqual(publishers.sort(), ["publish-binaries", "publish-homebrew", "publish-image"]);
 });
 
 test("RP02 only the publish jobs publish, and each needs the validation and the protected environment", () => {
@@ -47,6 +47,7 @@ test("RP02 only the publish jobs publish, and each needs the validation and the 
 	assert.equal(jobs.validate.if, "github.event_name == 'release'");
 	assert.deepEqual([jobs["publish-binaries"].needs].flat().sort(), ["binaries", "packages", "smoke-binaries", "validate"]);
 	assert.deepEqual([jobs["publish-image"].needs].flat().sort(), ["binaries", "image", "validate"]);
+	assert.deepEqual([jobs["publish-homebrew"].needs].flat().sort(), ["publish-binaries", "validate"], "the formula points at assets that are already uploaded");
 	assert.equal(jobs["publish-image"].steps.filter(pushing).length, 2);
 	assert.equal(Object.values(jobs).flatMap((job) => job.steps).filter(pushing).length, 2);
 });
@@ -77,17 +78,30 @@ test("RP05 permissions are minimal and elevated scopes exist only where needed",
 	assert.deepEqual(jobs.validate.permissions, { contents: "read", checks: "read" });
 	assert.deepEqual(jobs["publish-binaries"].permissions, { contents: "write", "id-token": "write", attestations: "write" });
 	assert.deepEqual(jobs["publish-image"].permissions, { contents: "read", packages: "write", "id-token": "write", attestations: "write" });
+	assert.deepEqual(jobs["publish-homebrew"].permissions, { contents: "read" });
 	assert.equal([...source.matchAll(/packages: write/g)].length, 1);
 	assert.equal([...source.matchAll(/contents: write/g)].length, 1);
 	assert.equal([...source.matchAll(/id-token: write/g)].length, 2);
 	assert.equal([...source.matchAll(/attestations: write/g)].length, 2);
-	for (const job of Object.values(jobs)) for (const step of job.steps) if (step.uses?.startsWith("actions/checkout@")) assert.equal(step.with?.["persist-credentials"], false);
+	for (const job of Object.values(jobs))
+		for (const step of job.steps)
+			if (step.uses?.startsWith("actions/checkout@") && step.with?.repository !== "payloadbay/homebrew-tap") assert.equal(step.with?.["persist-credentials"], false);
 });
 
-test("RP06 nothing is published to npm and no registry token is stored", () => {
-	assert.doesNotMatch(source, /secrets\.|NPM_TOKEN|NODE_AUTH_TOKEN|_authToken/);
+test("RP06 nothing is published to npm, and the only stored secret is the tap deploy key, used in the protected Homebrew job", () => {
+	assert.doesNotMatch(source, /NPM_TOKEN|NODE_AUTH_TOKEN|_authToken/);
 	assert.doesNotMatch(source, /npm (publish|pack)|registry\.npmjs\.org/);
 	assert.equal(pkg.private, true, "package.json holds development tooling only and must never be published");
+	assert.deepEqual([...new Set(source.match(/secrets\.[A-Z_]+/g))], ["secrets.HOMEBREW_TAP_DEPLOY_KEY"]);
+	for (const [name, job] of Object.entries(jobs)) if (name !== "publish-homebrew") assert.doesNotMatch(JSON.stringify(job), /secrets\./, name);
+	const homebrew = jobs["publish-homebrew"];
+	const checkout = homebrew.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+	assert.equal(checkout.with.repository, "payloadbay/homebrew-tap");
+	assert.equal(checkout.with["ssh-key"], "${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}");
+	assert.match(runs(homebrew), /gh attestation verify "\$RUNNER_TEMP\/release\/SHA256SUMS"/, "the formula's checksums come from the attested release");
+	assert.match(runs(homebrew), /scripts\/render-crane\.sh "\$TAG"/);
+	assert.match(runs(homebrew), /grep -qx latest <<< "\$SUFFIXES"/, "a stable release updates the formula only when it is the newest");
+	assert.match(runs(homebrew), /git push origin HEAD:master/);
 });
 
 test("RP07 both images are multi-architecture with SBOM, provenance, attestation and OCI labels, and never an unconditional latest", () => {
@@ -115,7 +129,7 @@ test("RP07 both images are multi-architecture with SBOM, provenance, attestation
 	assert.match(runs(publish), /stage-images\.sh dist/);
 	assert.match(source, /IMAGE: ghcr\.io\/payloadbay\/crane\n/);
 	assert.match(source, /BIN_IMAGE: ghcr\.io\/payloadbay\/crane-bin\n/);
-	assert.doesNotMatch(source, /latest/, "latest is decided only by resolve-release.sh");
+	assert.doesNotMatch(source.replace('grep -qx latest <<< "$SUFFIXES"', ""), /latest/, "latest is decided only by resolve-release.sh; the Homebrew job only reads it");
 	assert.match(runs(publish), /for image in "\$IMAGE" "\$BIN_IMAGE".*already exists/s);
 	const build = jobs.image;
 	assert.deepEqual(build.steps.filter((step) => step.with?.load === true && !pushing(step)).map((step) => step.with.file), ["deploy/Dockerfile", "deploy/Dockerfile.bin"]);

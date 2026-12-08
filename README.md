@@ -105,11 +105,11 @@ Both are multi-architecture (`linux/amd64`, `linux/arm64`) and carry an SBOM, bu
 
 | System | Easiest way | Other ways |
 | --- | --- | --- |
-| macOS | Homebrew (planned) | [install script](#linux-and-macos), binary from the release |
+| macOS | [Homebrew](#homebrew) | [install script](#linux-and-macos), binary from the release |
 | Windows | winget (planned) | [install script](#windows), `.exe` from the release |
 | Debian, Ubuntu | `.deb` from the release | install script, Docker |
 | Fedora, RHEL | `.rpm` from the release | install script, Docker |
-| Other Linux, Alpine | install script | binary from the release, Docker |
+| Other Linux, Alpine | install script or Homebrew | binary from the release, Docker |
 
 ### Downloads
 
@@ -130,7 +130,7 @@ sudo apt install ./payloadbay-crane_0.1.0~alpha.1_amd64.deb
 sudo dnf install ./payloadbay-crane-0.1.0~alpha.1.x86_64.rpm
 ```
 
-The files are not code signed yet, so the checksum and the attestation are how you verify them. On macOS, a binary downloaded with a browser is quarantined by Gatekeeper and refuses to start; clear that with `xattr -d com.apple.quarantine crane-darwin-arm64`, or use the install script or `curl`, which do not set the quarantine flag. Homebrew will avoid this too, since it does not quarantine what a formula installs.
+The files are not code signed yet, so the checksum and the attestation are how you verify them. On macOS, a binary downloaded with a browser is quarantined by Gatekeeper and refuses to start; clear that with `xattr -d com.apple.quarantine crane-darwin-arm64`, or use the install script or `curl`, which do not set the quarantine flag. Homebrew avoids this too, since it does not quarantine what a formula installs.
 
 ### Linux and macOS
 
@@ -181,14 +181,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Vers
 
 CI runs the script with PowerShell on Linux against a local fake release. It has not been run on Windows itself yet.
 
-### Homebrew and winget (planned)
+### Homebrew
 
-Both are planned once the first stable release exists, and the release workflow will update them on every release:
+For macOS and Linux, from the [Payload Bay tap](https://github.com/payloadbay/homebrew-tap):
 
-- **Homebrew** for macOS and Linux, from our own tap: `brew install payloadbay/tap/crane`
-- **winget** for Windows, which comes with Windows 10 and 11: `winget install PayloadBay.Crane`
+```sh
+brew install payloadbay/tap/crane
+```
 
-Until then, use the downloads, the install scripts or the images. Crane is not published to npm.
+The release workflow updates the formula on every release, with the checksums of the attested release assets. It follows the newest stable release, and the newest prerelease until the first stable release exists. Google's `crane` formula installs a command with the same name, so the two cannot be installed side by side.
+
+### winget (planned)
+
+For Windows, `winget install PayloadBay.Crane` is planned once the first stable release exists. Until then, use the install script or the `.exe` from the release.
 
 ## Get a token
 
@@ -247,7 +252,7 @@ Core classifies the reported status like an HTTP target response: `2xx` succeeds
 
 A maintainer publishes a GitHub Release for a tag `vMAJOR.MINOR.PATCH`, optionally with `-alpha.N`, `-beta.N` or `-rc.N`, and marks suffixed versions as prereleases. The release notes are generated from the merged pull requests, grouped by label as configured in [`.github/release.yml`](.github/release.yml); review them and name any breaking change before publishing.
 
-Publishing starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It validates the tag, checks that the commit is on `master` and passed CI, builds the binaries for every platform with the version from the tag and smoke-tests each one against a local Core stand-in, including the Linux binary on Alpine. It also installs the `.deb` on Ubuntu and the `.rpm` on Fedora and runs them. Two jobs then wait in the protected `release` environment for a reviewer: one attaches the binaries, the `.deb` and `.rpm` packages, the install scripts and the checksums to the release, the other pushes both images to GHCR from the same verified binaries. A published version is never replaced. Pull requests and manual runs build and test everything without publishing.
+Publishing starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It validates the tag, checks that the commit is on `master` and passed CI, builds the binaries for every platform with the version from the tag and smoke-tests each one against a local Core stand-in, including the Linux binary on Alpine. It also installs the `.deb` on Ubuntu and the `.rpm` on Fedora and runs them. The publish jobs then wait in the protected `release` environment for a reviewer: one attaches the binaries, the `.deb` and `.rpm` packages, the install scripts and the checksums to the release, another pushes both images to GHCR from the same verified binaries, and the last one updates the [Homebrew formula](https://github.com/payloadbay/homebrew-tap) once the assets are attached. A published version is never replaced. Pull requests and manual runs build and test everything without publishing.
 
 ## Development
 

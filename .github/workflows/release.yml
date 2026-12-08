@@ -2,8 +2,8 @@ name: Release
 
 # Pull requests and manual runs build and smoke-test the binaries and both container images without
 # publishing anything. Publishing is driven by a GitHub Release: publishing a release (not a draft) for a `v<semver>`
-# tag validates the tag, the target commit and its CI result, then the two `publish-*` jobs wait for a required
-# reviewer to approve the protected `release` environment (one review covers both). A pull request, a tag push or
+# tag validates the tag, the target commit and its CI result, then the `publish-*` jobs wait for a required
+# reviewer to approve the protected `release` environment (one review covers all of them). A pull request, a tag push or
 # a manual run never publishes.
 on:
   pull_request:
@@ -429,3 +429,70 @@ jobs:
             echo '```'
             echo 'Set the visibility of both packages to public once.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-homebrew:
+    name: Update the Homebrew formula (release, protected)
+    needs: [validate, publish-binaries]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      SUFFIXES: ${{ needs.validate.outputs.suffixes }}
+      CHANNEL: ${{ needs.validate.outputs.channel }}
+    steps:
+      - name: Decide whether Homebrew should install this release
+        id: eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The formula follows the newest stable release; until there is one, the newest prerelease.
+          releases=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 200 --json tagName,isPrerelease)
+          stable=$(jq -r '.[] | select(.isPrerelease | not) | .tagName' <<< "$releases")
+          if [[ "$CHANNEL" == stable ]]; then
+            if grep -qx latest <<< "$SUFFIXES"; then update=true; else update=false; fi
+          elif [[ -n "$stable" ]]; then
+            update=false
+          else
+            newest=$(jq -r '.[] | select(.isPrerelease) | .tagName' <<< "$releases" | sort -V | tail -n 1)
+            if [[ "$newest" == "$TAG" ]]; then update=true; else update=false; fi
+          fi
+          echo "update=$update" >> "$GITHUB_OUTPUT"
+          echo "Homebrew update for $TAG: $update" >> "$GITHUB_STEP_SUMMARY"
+      - name: Require the tap deploy key
+        if: steps.eligible.outputs.update == 'true'
+        env:
+          HAS_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+        run: test "$HAS_DEPLOY_KEY" = 'true'
+      - name: Download the published checksums and verify their attestation
+        if: steps.eligible.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP/release"
+          gh attestation verify "$RUNNER_TEMP/release/SHA256SUMS" --repo "$GITHUB_REPOSITORY"
+      # The deploy key is the tap's only write credential and is stored in the protected release environment.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.eligible.outputs.update == 'true'
+        with:
+          repository: payloadbay/homebrew-tap
+          ref: master
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: homebrew-tap
+      - name: Render and push the formula
+        if: steps.eligible.outputs.update == 'true'
+        working-directory: homebrew-tap
+        run: |
+          set -euo pipefail
+          scripts/render-crane.sh "$TAG" "$RUNNER_TEMP/release/SHA256SUMS"
+          git add Formula/crane.rb
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "feat: crane ${TAG#v}"
+          git push origin HEAD:master
