@@ -24,8 +24,9 @@ const (
 
 // Config is the validated environment of one Crane.
 type Config struct {
-	Server        string // Core origin, such as https://payloadbay.example
-	Target        string // the private receiver URL
+	Server        string   // Core origin, such as https://payloadbay.example
+	Target        string   // the private receiver URL for deliveries that carry none; empty when every target sets its own
+	Allow         []string // origins a target URL from Core must match; empty allows every origin
 	Token         string
 	Timeout       time.Duration // longest wait for the receiver
 	RetryInterval time.Duration // first reconnect backoff after the tunnel drops
@@ -42,19 +43,22 @@ func Configuration(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, Failure("server_url_invalid")
 	}
-	target, err := parseURL(get("PAYLOADBAY_CRANE_TARGET"))
-	if err != nil {
-		return Config{}, Failure("target_http_required")
+	// The target is optional: a Crane that serves several targets gets each target's local URL from Core.
+	var target *url.URL
+	if raw := strings.TrimSpace(get("PAYLOADBAY_CRANE_TARGET")); raw != "" {
+		if target, err = parseURL(raw); err != nil {
+			return Config{}, Failure("target_http_required")
+		}
 	}
 	host := server.Hostname()
 	if server.Scheme != "https" && !(server.Scheme == "http" && (host == "127.0.0.1" || host == "::1")) {
 		return Config{}, Failure("server_https_required")
 	}
-	if target.Scheme != "http" && target.Scheme != "https" {
+	if target != nil && target.Scheme != "http" && target.Scheme != "https" {
 		return Config{}, Failure("target_http_required")
 	}
 	for _, candidate := range []*url.URL{server, target} {
-		if candidate.User != nil || candidate.Fragment != "" || candidate.RawFragment != "" {
+		if candidate != nil && (candidate.User != nil || candidate.Fragment != "" || candidate.RawFragment != "") {
 			return Config{}, Failure("url_credentials_or_fragment_not_allowed")
 		}
 	}
@@ -65,7 +69,19 @@ func Configuration(lookup func(string) (string, bool)) (Config, error) {
 	if len(token) < 32 || len(token) > 4096 || strings.ContainsAny(token, "\r\n") {
 		return Config{}, Failure("crane_token_required")
 	}
-	config := Config{Server: origin(server), Target: href(target), Token: token}
+	config := Config{Server: origin(server), Token: token}
+	if target != nil {
+		config.Target = href(target)
+	}
+	if raw := strings.TrimSpace(get("PAYLOADBAY_CRANE_ALLOW")); raw != "" {
+		for _, entry := range strings.Split(raw, ",") {
+			allowed, err := parseURL(entry)
+			if err != nil || (allowed.Scheme != "http" && allowed.Scheme != "https") || allowed.User != nil || allowed.Fragment != "" || (allowed.Path != "" && allowed.Path != "/") || allowed.RawQuery != "" {
+				return Config{}, Failure("payloadbay_crane_allow_invalid")
+			}
+			config.Allow = append(config.Allow, origin(allowed))
+		}
+	}
 	for _, setting := range []struct {
 		name                       string
 		into                       *time.Duration

@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -40,6 +44,19 @@ var (
 		Transport:     &http.Transport{Proxy: nil, DisableCompression: true, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	// A target URL from Core goes through this client, which refuses to connect to a cloud metadata address even when
+	// a name only resolves to one at connect time.
+	guardedClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy:               nil,
+			DisableCompression:  true,
+			MaxIdleConnsPerHost: 16,
+			IdleConnTimeout:     90 * time.Second,
+			DialContext:         (&net.Dialer{Timeout: 30 * time.Second, Control: refuseMetadata}).DialContext,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	metadataRanges = []netip.Prefix{netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("fd00:ec2::254/128")}
 )
 
 // Result is what one pushed delivery led to: "reported" (delivered and acknowledged) or "lease_lost" (Core refused the
@@ -53,6 +70,8 @@ type Result struct {
 
 type delivery struct {
 	id, leaseToken, method string
+	target                 string // where the request goes: the target URL from Core, or the configured target
+	fromCore               bool   // the target URL came from Core, so only the status is reported back
 	body                   []byte
 	headers                http.Header
 	remaining              time.Duration
@@ -74,6 +93,9 @@ var localFailure = report{NetworkError: "local_delivery_failed"}
 // success.
 func Handle(ctx context.Context, config Config, envelope map[string]any) (Result, error) {
 	work, err := deliveryEnvelope(envelope)
+	if err == nil {
+		work.target, work.fromCore, err = deliveryTarget(config, envelope)
+	}
 	if err != nil {
 		refuse(ctx, config, envelope)
 		return Result{}, err
@@ -107,7 +129,7 @@ func deliver(ctx context.Context, config Config, work delivery) report {
 	if len(work.body) > 0 {
 		body = bytes.NewReader(work.body)
 	}
-	request, err := http.NewRequestWithContext(localContext, work.method, config.Target, body)
+	request, err := http.NewRequestWithContext(localContext, work.method, work.target, body)
 	if err != nil {
 		return localFailure
 	}
@@ -116,16 +138,27 @@ func deliver(ctx context.Context, config Config, work delivery) report {
 		// Go would add its own User-Agent; the receiver gets only the headers of the original request.
 		request.Header["User-Agent"] = []string{""}
 	}
-	response, err := localClient.Do(request)
+	client := localClient
+	if work.fromCore {
+		client = guardedClient
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return localFailure
 	}
 	defer response.Body.Close()
+	status := response.StatusCode
+	if work.fromCore {
+		// Only the status goes back for a target URL from Core, so such a URL can never be used to read a private service.
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 65536))
+		empty := ""
+
+		return report{Status: &status, BodyBase64: &empty, ContentType: &empty}
+	}
 	answer, err := boundedBody(response.Body, 65536)
 	if err != nil {
 		return localFailure
 	}
-	status := response.StatusCode
 	encoded := base64.StdEncoding.EncodeToString(answer)
 	contentType := response.Header.Get("Content-Type")
 	if len(contentType) > 1024 {
@@ -222,6 +255,62 @@ func deliveryEnvelope(envelope map[string]any) (delivery, error) {
 	}
 
 	return delivery{id: id, leaseToken: lease, method: method, body: body, headers: headers, remaining: remaining, deadline: time.Now().Add(remaining)}, nil
+}
+
+// deliveryTarget picks where a delivery goes: the envelope's `url` when Core sent one, otherwise the configured
+// target. A URL from Core must be http(s) without credentials or fragment, at most 2048 characters, match the allow
+// list when one is set, and must not be a cloud metadata address.
+func deliveryTarget(config Config, envelope map[string]any) (string, bool, error) {
+	raw, present := envelope["url"]
+	if !present || raw == nil {
+		if config.Target == "" {
+			return "", false, Failure("target_missing")
+		}
+
+		return config.Target, false, nil
+	}
+	value, ok := raw.(string)
+	if !ok || len(value) > 2048 {
+		return "", false, Failure("invalid_target_url")
+	}
+	parsed, err := parseURL(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || parsed.Fragment != "" || parsed.RawFragment != "" {
+		return "", false, Failure("invalid_target_url")
+	}
+	if len(config.Allow) > 0 && !slices.Contains(config.Allow, origin(parsed)) {
+		return "", false, Failure("target_url_not_allowed")
+	}
+	if address, err := netip.ParseAddr(parsed.Hostname()); err == nil && metadataAddress(address) {
+		return "", false, Failure("target_url_not_allowed")
+	}
+
+	return href(parsed), true, nil
+}
+
+// metadataAddress reports whether an address is a link-local or cloud metadata address, IPv4-mapped forms included.
+func metadataAddress(address netip.Addr) bool {
+	address = address.Unmap()
+	for _, prefix := range metadataRanges {
+		if prefix.Contains(address) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// refuseMetadata runs before every connection of the guarded client, after the name is resolved.
+func refuseMetadata(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return Failure("target_url_not_allowed")
+	}
+	parsed, err := netip.ParseAddr(host)
+	if err != nil || metadataAddress(parsed) {
+		return Failure("target_url_not_allowed")
+	}
+
+	return nil
 }
 
 func validHeaderName(name string) bool {

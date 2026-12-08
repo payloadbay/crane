@@ -19,7 +19,8 @@ var version = "development"
 const help = `crane: deliver Payload Bay webhooks to a private local receiver.
 
 Configuration is environment only: PAYLOADBAY_URL, PAYLOADBAY_CRANE_TARGET and PAYLOADBAY_CRANE_TOKEN
-are required. See https://github.com/payloadbay/crane#configuration
+are required; PAYLOADBAY_CRANE_TARGET may be left out when every target sets its local URL in Payload Bay.
+See https://github.com/payloadbay/crane#configuration
 
 Usage: crane [--help | --version]`
 
