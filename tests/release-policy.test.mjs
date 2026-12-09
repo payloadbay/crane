@@ -304,9 +304,12 @@ test("RP16 winget gets only the newest stable release, rendered from the atteste
 	for (const step of publish.steps.slice(1)) assert.equal(step.if, "steps.eligible.outputs.submit == 'true'");
 	assert.ok(runs(publish).indexOf("gh attestation verify") < runs(publish).indexOf("render-winget.sh"));
 	assert.match(runs(publish), /submit-winget\.sh "\$TAG"/);
-	assert.match(runs(jobs.winget), /winget validate --manifest winget/);
-	assert.match(runs(jobs["winget-install"]), /winget install --manifest winget/);
-	for (const file of ["render-winget", "submit-winget"]) assert.ok(statSync(`scripts/release/${file}.sh`).mode & 0o100, file);
+	for (const name of ["winget", "winget-install"]) assert.match(runs(jobs[name]), /render-winget\.sh[\s\S]*install-winget\.sh winget "\$\{RELEASE_TAG#v\}"/, name);
+	assert.doesNotMatch(runs(jobs["winget-install"]), /127\.0\.0\.1/, "after publishing, the real release assets are installed");
+	const install = readFileSync("scripts/release/install-winget.sh", "utf8");
+	assert.match(install, /winget validate --manifest "\$manifests"/);
+	assert.match(install, /winget install --manifest "\$manifests"/);
+	for (const file of ["render-winget", "install-winget", "submit-winget"]) assert.ok(statSync(`scripts/release/${file}.sh`).mode & 0o100, file);
 	for (const tag of ["v1.2.3-alpha.1", "1.2.3", "v1.2"]) {
 		const refused = spawnSync("bash", ["scripts/release/submit-winget.sh", tag, "unused"], { encoding: "utf8" });
 		assert.equal(refused.status, 1);

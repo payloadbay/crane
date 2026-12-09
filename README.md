@@ -293,7 +293,7 @@ bun run check     # gofmt, go vet, Go tests with the race detector and coverage,
 | `internal/agent/` | Configuration, the tunnel stream (`Connect`), local delivery and acknowledgement of one pushed request (`Handle`), and the loop with reconnect backoff, parallel deliveries and graceful stop (`RunLoop`) |
 | `deploy/` | `Dockerfile` (runtime image), `Dockerfile.bin` (binary-only image) and `nfpm.yaml` (Linux packages) |
 | `scripts/install.sh`, `scripts/install.ps1` | The checksum-verifying installers attached to each release |
-| `scripts/release/` | Builds the binaries and Linux packages, stages the images, resolves the tag, renders and submits the winget manifests, and smoke-tests a build |
+| `scripts/release/` | Builds the binaries and Linux packages, stages the images, resolves the tag, renders, tests and submits the winget manifests, and smoke-tests a build |
 | `tests/` | Install script and release policy tests, and the Node Core stand-in used by the smoke test |
 
 The Go tests run against a local Core stand-in and receiver over real sockets and cover the contract, push and parallel delivery, lease expiry, authentication failures, `5xx` backoff, silent and dropped tunnels, connections dropped mid-line and mid-acknowledgement, reconnects and graceful shutdown.

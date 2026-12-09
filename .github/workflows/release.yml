@@ -190,7 +190,7 @@ jobs:
             sh -euc 'dnf install -y --disablerepo="*" "/dist/$RPM" > /dev/null && test "$(crane --version)" = "$EXPECTED"'
 
   winget:
-    name: Validate the winget manifests
+    name: Validate the winget manifests and install from them
     needs: [binaries]
     runs-on: windows-2025
     timeout-minutes: 10
@@ -207,11 +207,15 @@ jobs:
         with:
           name: binaries
           path: dist
-      - name: Render the manifests and validate them with winget
+      - name: Render the manifests, then validate them and install this build with winget
         run: |
           set -euo pipefail
           scripts/release/render-winget.sh "$RELEASE_TAG" dist/SHA256SUMS winget
-          winget validate --manifest winget --disable-interactivity
+          # Nothing is published yet, so this copy of the manifests points at a local server with the built binaries.
+          sed -i "s#https://github.com/payloadbay/crane/releases/download/${RELEASE_TAG}/#http://127.0.0.1:8765/#" winget/PayloadBay.Crane.installer.yaml
+          python -m http.server 8765 --bind 127.0.0.1 --directory dist &
+          trap 'kill %1' EXIT
+          scripts/release/install-winget.sh winget "${RELEASE_TAG#v}"
 
   image:
     name: Build and smoke-test the images (no push)
@@ -543,9 +547,7 @@ jobs:
           set -euo pipefail
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir release
           scripts/release/render-winget.sh "$RELEASE_TAG" release/SHA256SUMS winget
-          winget settings --enable LocalManifestFiles
-          winget install --manifest winget --scope user --accept-package-agreements --accept-source-agreements --disable-interactivity
-          test "$("$(cygpath "$LOCALAPPDATA")/Microsoft/WinGet/Links/crane.exe" --version | tr -d '\r')" = "${RELEASE_TAG#v}"
+          scripts/release/install-winget.sh winget "${RELEASE_TAG#v}"
 
   publish-winget:
     name: Propose the release to winget (release, protected)
