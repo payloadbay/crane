@@ -200,6 +200,7 @@ For Windows, `winget install PayloadBay.Crane` is planned once the first stable 
 In Payload Bay, create the Crane credential through the API with an account or API key that has `destinations.configure` and `payload.read`:
 
 - for a forwarding target (`"kind": "crane"`): `POST /api/v1/targets/{targetId}/crane`
+- for several Crane targets of one project, served by one Crane: `POST /api/v1/projects/{projectId}/crane-credentials` with the target IDs, see [One Crane for several targets](#one-crane-for-several-targets)
 - for a destination: `POST /api/v1/destinations/{destinationId}/crane`, then publish the route again
 
 The response contains a `pabc_...` token, shown once. Posting again rotates it and revokes the previous one; `DELETE` revokes it. Keep it in your secret store and pass it only through `PAYLOADBAY_CRANE_TOKEN`, never as an argument or inside an image.
@@ -211,12 +212,13 @@ Configuration is environment only. The server URL, the local target and the toke
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `PAYLOADBAY_URL` | yes | | Payload Bay HTTPS origin, no path. Plain HTTP is accepted only on loopback, for development. |
-| `PAYLOADBAY_CRANE_TARGET` | yes | | The local HTTP(S) URL deliveries are sent to. The server can never change it. |
+| `PAYLOADBAY_CRANE_TARGET` | for one target | | The local HTTP(S) URL for deliveries whose target sets no local URL in Payload Bay. Required unless every target served by this Crane sets its own. |
 | `PAYLOADBAY_CRANE_TOKEN` | yes | | The Crane credential (`pabc_...`). |
 | `PAYLOADBAY_CRANE_RETRY_INTERVAL_MS` | no | 1000 | First reconnect delay after the tunnel drops (250 to 10000); it doubles with every failed attempt. |
 | `PAYLOADBAY_CRANE_TIMEOUT_MS` | no | 15000 | Longest wait for the local receiver (1000 to 60000), further bounded by the lease. |
 | `PAYLOADBAY_CRANE_MAX_BACKOFF_MS` | no | 10000 | Cap on the reconnect backoff after transport failures (1000 to 10000). |
 | `PAYLOADBAY_CRANE_GRACE_MS` | no | 10000 | How long the deliveries in flight may finish after a stop signal (0 to 120000). |
+| `PAYLOADBAY_CRANE_ALLOW` | no | | Comma-separated origins (`http://app:3000,http://billing:8080`) a local URL from Payload Bay must match. Unset, any origin is accepted except cloud metadata addresses. |
 
 ```sh
 export PAYLOADBAY_URL=https://payloadbay.example
@@ -224,6 +226,17 @@ export PAYLOADBAY_CRANE_TARGET=http://localhost:3000/webhooks
 export PAYLOADBAY_CRANE_TOKEN=...   # from your secret store
 crane
 ```
+
+### One Crane for several targets
+
+One Crane and one token can serve several Crane targets of a project. Set each target's local URL in Payload Bay (for example `http://billing:8080/webhooks/stripe`, as Crane sees it inside its network); Payload Bay sends it with every delivery for that target, and Crane delivers there instead of to `PAYLOADBAY_CRANE_TARGET`. Because Payload Bay chooses these addresses:
+
+- only the status of such a delivery is reported back, never the response body or content type, so a local URL cannot be used to read a private service;
+- the URL must be `http` or `https` without credentials or fragment and at most 2048 characters, and must match `PAYLOADBAY_CRANE_ALLOW` when it is set;
+- Crane never connects to a cloud metadata or link-local address (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, IPv4-mapped forms included), also when a name only resolves to one at connect time;
+- a refused URL, or a delivery with neither its own URL nor `PAYLOADBAY_CRANE_TARGET`, is acknowledged as `local_delivery_failed` and never reaches a receiver.
+
+Set `PAYLOADBAY_CRANE_ALLOW` to the origins of your receivers to limit what Payload Bay can reach through this Crane.
 
 `crane --version` prints the version and `crane --help` the variables. Crane prints a start message and one line per event (`connected`, `delivery reported`, `connection lost`, `transport unavailable`). It exits with code 1 for a malformed configuration or a rejected credential.
 
@@ -235,14 +248,14 @@ crane
 - **Invalid deliveries.** A delivery Crane refuses to forward (malformed, body over 1 MiB, bad headers or method) is acknowledged as `local_delivery_failed` within its lease, so Core fails over at once; the receiver is never called.
 - **Rejected credential.** `401` or `403` (revoked, rotated, or the creator lost access) is permanent: Crane stops with exit code 1 instead of retrying. Core checks the credential again with every heartbeat and closes the tunnel of a revoked one.
 - **Graceful shutdown.** On `SIGINT` or `SIGTERM` Crane closes the tunnel, so no new work arrives, lets the deliveries in flight finish and be acknowledged within `PAYLOADBAY_CRANE_GRACE_MS`, and exits 0. A delivery still busy after the grace period is cancelled and never reported as a success; Core redelivers it after the lease. A second signal exits at once with code 130.
-- **Bytes and redirects.** The original request bytes go to the fixed target. Local redirects are not followed, up to 64 KiB of the response is reported, and `host` and hop-by-hop headers are dropped.
+- **Bytes and redirects.** The original request bytes go to the target. Local redirects are not followed, up to 64 KiB of the response is reported for `PAYLOADBAY_CRANE_TARGET` (only the status for a local URL from Payload Bay), and `host` and hop-by-hop headers are dropped.
 - **At least once.** If the receiver acted but the acknowledgement was lost, a later lease may deliver again. Receivers should deduplicate on `x-payloadbay-delivery-id`.
 
 ## Protocol
 
 Both endpoints require `Authorization: Bearer <token>` and answer with `cache-control: no-store`. Errors use the envelope `{ "error": { "code", "message", "correlationId" } }`.
 
-`GET /api/v1/crane/connect` answers `200` with a stream of newline-delimited JSON. The first line is `{ "type": "hello", "heartbeatMs": 5000 }`, then `{ "type": "ping" }` every heartbeat, and one `{ "type": "http", ... }` line per delivery: `id`, `leaseToken`, `leaseExpiresAt`, `method`, `headers`, `bodyBase64` and a stable `idempotencyKey` (64 hexadecimal characters) shared by every attempt of the same logical send. Unknown line types are ignored. Core pushes a delivery only with more than one second of lease left, never pushes the same lease twice and keeps at most 256 deliveries per credential out unacknowledged. Crane refuses a delivery with less than a second left, bounds the local call by the remaining lease, and sends `idempotencyKey` to the receiver as `x-payloadbay-delivery-id`.
+`GET /api/v1/crane/connect` answers `200` with a stream of newline-delimited JSON. The first line is `{ "type": "hello", "heartbeatMs": 5000 }`, then `{ "type": "ping" }` every heartbeat, and one `{ "type": "http", ... }` line per delivery: `id`, `leaseToken`, `leaseExpiresAt`, `method`, `headers`, `bodyBase64`, a stable `idempotencyKey` (64 hexadecimal characters) shared by every attempt of the same logical send, and `url`, the target's local URL, when the target sets one. Unknown line types are ignored. Core pushes a delivery only with more than one second of lease left, never pushes the same lease twice and keeps at most 256 deliveries per credential out unacknowledged. Crane refuses a delivery with less than a second left, bounds the local call by the remaining lease, and sends `idempotencyKey` to the receiver as `x-payloadbay-delivery-id`.
 
 `POST /api/v1/crane/deliveries/:id/complete` takes `{ "leaseToken": "...", "result": ... }` where `result` is `{ "status", "bodyBase64", "contentType" }` (at most 64 KiB of response) or `{ "networkError": "local_delivery_failed" }`, and answers `204`. A repeat of the same report is accepted; an expired, superseded, foreign or revoked lease gets `409 stale_delivery`, a different report for the same lease `409 delivery_result_changed`, and a malformed body `400 invalid_input`.
 
