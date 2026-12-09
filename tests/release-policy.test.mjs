@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // Policy tests for the release workflow, modelled on Core's single-container image policy. They read the workflow as
 // data so a change that weakens the release gate, the permissions or the pinning fails here, not at release time.
@@ -26,7 +28,7 @@ test("RP01 the workflow builds on pull requests, publishes only on a published r
 	assert.equal(workflow.on.workflow_dispatch ?? null, null, "a manual run takes no inputs and cannot ask to publish");
 	assert.doesNotMatch(source, /inputs\./);
 	assert.doesNotMatch(source, /pull_request_target/);
-	assert.deepEqual(publishers.sort(), ["publish-binaries", "publish-homebrew", "publish-image"]);
+	assert.deepEqual(publishers.sort(), ["publish-binaries", "publish-homebrew", "publish-image", "publish-winget"]);
 });
 
 test("RP02 only the publish jobs publish, and each needs the validation and the protected environment", () => {
@@ -48,6 +50,9 @@ test("RP02 only the publish jobs publish, and each needs the validation and the 
 	assert.deepEqual([jobs["publish-binaries"].needs].flat().sort(), ["binaries", "packages", "smoke-binaries", "validate"]);
 	assert.deepEqual([jobs["publish-image"].needs].flat().sort(), ["binaries", "image", "validate"]);
 	assert.deepEqual([jobs["publish-homebrew"].needs].flat().sort(), ["publish-binaries", "validate"], "the formula points at assets that are already uploaded");
+	assert.deepEqual([jobs["publish-winget"].needs].flat().sort(), ["validate", "winget-install"], "winget gets a release only after it was installed from the same manifests");
+	assert.deepEqual([jobs["winget-install"].needs].flat().sort(), ["publish-binaries", "validate", "winget"]);
+	assert.equal(jobs["winget-install"].if, "github.event_name == 'release'");
 	assert.equal(jobs["publish-image"].steps.filter(pushing).length, 2);
 	assert.equal(Object.values(jobs).flatMap((job) => job.steps).filter(pushing).length, 2);
 });
@@ -74,7 +79,7 @@ test("RP04 every action is pinned to a full commit SHA with a version comment", 
 
 test("RP05 permissions are minimal and elevated scopes exist only where needed", () => {
 	assert.deepEqual(workflow.permissions, { contents: "read" });
-	for (const name of ["binaries", "smoke-binaries", "packages", "image"]) assert.deepEqual(jobs[name].permissions, { contents: "read" }, name);
+	for (const name of ["binaries", "smoke-binaries", "packages", "image", "winget", "winget-install", "publish-winget"]) assert.deepEqual(jobs[name].permissions, { contents: "read" }, name);
 	assert.deepEqual(jobs.validate.permissions, { contents: "read", checks: "read" });
 	assert.deepEqual(jobs["publish-binaries"].permissions, { contents: "write", "id-token": "write", attestations: "write" });
 	assert.deepEqual(jobs["publish-image"].permissions, { contents: "read", packages: "write", "id-token": "write", attestations: "write" });
@@ -88,12 +93,13 @@ test("RP05 permissions are minimal and elevated scopes exist only where needed",
 			if (step.uses?.startsWith("actions/checkout@") && step.with?.repository !== "payloadbay/homebrew-tap") assert.equal(step.with?.["persist-credentials"], false);
 });
 
-test("RP06 nothing is published to npm, and the only stored secret is the tap deploy key, used in the protected Homebrew job", () => {
+test("RP06 nothing is published to npm, and the two stored secrets are used only in their own protected jobs", () => {
 	assert.doesNotMatch(source, /NPM_TOKEN|NODE_AUTH_TOKEN|_authToken/);
 	assert.doesNotMatch(source, /npm (publish|pack)|registry\.npmjs\.org/);
 	assert.equal(pkg.private, true, "package.json holds development tooling only and must never be published");
-	assert.deepEqual([...new Set(source.match(/secrets\.[A-Z_]+/g))], ["secrets.HOMEBREW_TAP_DEPLOY_KEY"]);
-	for (const [name, job] of Object.entries(jobs)) if (name !== "publish-homebrew") assert.doesNotMatch(JSON.stringify(job), /secrets\./, name);
+	assert.deepEqual([...new Set(source.match(/secrets\.[A-Z_]+/g))], ["secrets.HOMEBREW_TAP_DEPLOY_KEY", "secrets.WINGET_PKGS_TOKEN"]);
+	const owners = { "publish-homebrew": "secrets.HOMEBREW_TAP_DEPLOY_KEY", "publish-winget": "secrets.WINGET_PKGS_TOKEN" };
+	for (const [name, job] of Object.entries(jobs)) assert.deepEqual([...new Set(JSON.stringify(job).match(/secrets\.[A-Z_]+/g) ?? [])], owners[name] ? [owners[name]] : [], name);
 	const homebrew = jobs["publish-homebrew"];
 	const checkout = homebrew.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
 	assert.equal(checkout.with.repository, "payloadbay/homebrew-tap");
@@ -129,7 +135,7 @@ test("RP07 both images are multi-architecture with SBOM, provenance, attestation
 	assert.match(runs(publish), /stage-images\.sh dist/);
 	assert.match(source, /IMAGE: ghcr\.io\/payloadbay\/crane\n/);
 	assert.match(source, /BIN_IMAGE: ghcr\.io\/payloadbay\/crane-bin\n/);
-	assert.doesNotMatch(source.replace('grep -qx latest <<< "$SUFFIXES"', ""), /latest/, "latest is decided only by resolve-release.sh; the Homebrew job only reads it");
+	assert.doesNotMatch(source.replaceAll('grep -qx latest <<< "$SUFFIXES"', ""), /latest/, "latest is decided only by resolve-release.sh; the Homebrew and winget jobs only read it");
 	assert.match(runs(publish), /for image in "\$IMAGE" "\$BIN_IMAGE".*already exists/s);
 	const build = jobs.image;
 	assert.deepEqual(build.steps.filter((step) => step.with?.load === true && !pushing(step)).map((step) => step.with.file), ["deploy/Dockerfile", "deploy/Dockerfile.bin"]);
@@ -255,4 +261,55 @@ test("RP14 malformed tags and a prerelease flag that disagrees with the suffix a
 	assert.match(resolve("v1.2.3", true).stderr, /must not be marked as a prerelease/);
 	assert.match(resolve("v1.2.3-beta.1", false).stderr, /must be marked as a prerelease/);
 	assert.equal(resolve("v1.2.3", "maybe").status, 1);
+});
+
+function renderWinget(tag, sums) {
+	const directory = mkdtempSync(join(tmpdir(), "crane-winget-"));
+	try {
+		writeFileSync(join(directory, "SHA256SUMS"), sums);
+		// Relative to the directory, so the paths also work in Git Bash on Windows.
+		const result = spawnSync("bash", [join(process.cwd(), "scripts/release/render-winget.sh").replaceAll("\\", "/"), tag, "SHA256SUMS", "out"], { cwd: directory, encoding: "utf8" });
+		const files = readdirSync(directory).includes("out") ? readdirSync(join(directory, "out")).sort() : [];
+
+		return { status: result.status, stderr: result.stderr, files, text: Object.fromEntries(files.map((file) => [file, readFileSync(join(directory, "out", file), "utf8")])) };
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+test("RP15 the winget manifests install the release binaries as crane with the checksums of SHA256SUMS", () => {
+	const sums = `${"a".repeat(64)}  crane-windows-x64.exe\n${"b".repeat(64)}  crane-windows-arm64.exe\n${"c".repeat(64)}  crane-linux-x64\n`;
+	const result = renderWinget("v1.2.3", sums);
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(result.files, ["PayloadBay.Crane.installer.yaml", "PayloadBay.Crane.locale.en-US.yaml", "PayloadBay.Crane.yaml"]);
+	for (const text of Object.values(result.text)) {
+		assert.match(text, /^PackageIdentifier: PayloadBay\.Crane$/m);
+		assert.match(text, /^PackageVersion: 1\.2\.3$/m);
+	}
+	const installer = result.text["PayloadBay.Crane.installer.yaml"];
+	assert.match(installer, /InstallerType: portable\nCommands:\n- crane\n/);
+	assert.match(installer, new RegExp(`Architecture: x64\\n  InstallerUrl: https://github\\.com/payloadbay/crane/releases/download/v1\\.2\\.3/crane-windows-x64\\.exe\\n  InstallerSha256: ${"A".repeat(64)}\\n`));
+	assert.match(installer, new RegExp(`Architecture: arm64\\n  InstallerUrl: https://github\\.com/payloadbay/crane/releases/download/v1\\.2\\.3/crane-windows-arm64\\.exe\\n  InstallerSha256: ${"B".repeat(64)}\\n`));
+
+	const incomplete = renderWinget("v1.2.3", `${"a".repeat(64)}  crane-windows-x64.exe\n`);
+	assert.equal(incomplete.status, 1);
+	assert.match(incomplete.stderr, /no checksum for crane-windows-arm64\.exe/);
+	assert.deepEqual(incomplete.files, []);
+	assert.equal(renderWinget("1.2.3", sums).status, 1);
+});
+
+test("RP16 winget gets only the newest stable release, rendered from the attested checksums and installed before it is proposed", () => {
+	const publish = jobs["publish-winget"];
+	assert.match(runs(publish), /grep -qx latest <<< "\$SUFFIXES"/);
+	for (const step of publish.steps.slice(1)) assert.equal(step.if, "steps.eligible.outputs.submit == 'true'");
+	assert.ok(runs(publish).indexOf("gh attestation verify") < runs(publish).indexOf("render-winget.sh"));
+	assert.match(runs(publish), /submit-winget\.sh "\$TAG"/);
+	assert.match(runs(jobs.winget), /winget validate --manifest winget/);
+	assert.match(runs(jobs["winget-install"]), /winget install --manifest winget/);
+	for (const file of ["render-winget", "submit-winget"]) assert.ok(statSync(`scripts/release/${file}.sh`).mode & 0o100, file);
+	for (const tag of ["v1.2.3-alpha.1", "1.2.3", "v1.2"]) {
+		const refused = spawnSync("bash", ["scripts/release/submit-winget.sh", tag, "unused"], { encoding: "utf8" });
+		assert.equal(refused.status, 1);
+		assert.match(refused.stderr, /only stable releases/);
+	}
 });

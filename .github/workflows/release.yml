@@ -189,6 +189,30 @@ jobs:
             fedora:42@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814 \
             sh -euc 'dnf install -y --disablerepo="*" "/dist/$RPM" > /dev/null && test "$(crane --version)" = "$EXPECTED"'
 
+  winget:
+    name: Validate the winget manifests
+    needs: [binaries]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+      - name: Render the manifests and validate them with winget
+        run: |
+          set -euo pipefail
+          scripts/release/render-winget.sh "$RELEASE_TAG" dist/SHA256SUMS winget
+          winget validate --manifest winget --disable-interactivity
+
   image:
     name: Build and smoke-test the images (no push)
     needs: [binaries]
@@ -496,3 +520,75 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m "feat: crane ${TAG#v}"
           git push origin HEAD:master
+
+  winget-install:
+    name: Install the release with winget
+    needs: [validate, winget, publish-binaries]
+    if: github.event_name == 'release'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the published binary from the manifests and run it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir release
+          scripts/release/render-winget.sh "$RELEASE_TAG" release/SHA256SUMS winget
+          winget settings --enable LocalManifestFiles
+          winget install --manifest winget --scope user --accept-package-agreements --accept-source-agreements --disable-interactivity
+          test "$("$(cygpath "$LOCALAPPDATA")/Microsoft/WinGet/Links/crane.exe" --version | tr -d '\r')" = "${RELEASE_TAG#v}"
+
+  publish-winget:
+    name: Propose the release to winget (release, protected)
+    needs: [validate, winget-install]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      SUFFIXES: ${{ needs.validate.outputs.suffixes }}
+    steps:
+      - name: Decide whether winget should get this release
+        id: eligible
+        run: |
+          set -euo pipefail
+          # Only the newest stable release: winget has no separate channel for prereleases.
+          if grep -qx latest <<< "$SUFFIXES"; then submit=true; else submit=false; fi
+          echo "submit=$submit" >> "$GITHUB_OUTPUT"
+          echo "winget submission for $TAG: $submit" >> "$GITHUB_STEP_SUMMARY"
+      - name: Require the winget token
+        if: steps.eligible.outputs.submit == 'true'
+        env:
+          HAS_TOKEN: ${{ secrets.WINGET_PKGS_TOKEN != '' }}
+        run: test "$HAS_TOKEN" = 'true'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.eligible.outputs.submit == 'true'
+        with:
+          persist-credentials: false
+      - name: Render the manifests from the attested checksums
+        if: steps.eligible.outputs.submit == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP/release"
+          gh attestation verify "$RUNNER_TEMP/release/SHA256SUMS" --repo "$GITHUB_REPOSITORY"
+          scripts/release/render-winget.sh "$TAG" "$RUNNER_TEMP/release/SHA256SUMS" "$RUNNER_TEMP/winget"
+      # A classic token is needed because a fine-grained one cannot open pull requests in microsoft/winget-pkgs.
+      - name: Open the pull request to microsoft/winget-pkgs
+        if: steps.eligible.outputs.submit == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_PKGS_TOKEN }}
+        run: scripts/release/submit-winget.sh "$TAG" "$RUNNER_TEMP/winget" >> "$GITHUB_STEP_SUMMARY"
