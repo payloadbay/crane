@@ -163,7 +163,7 @@ labels:
     type: pull_request
     body: '(?m)^- \[[xX]\] Reliability$'
 
-  - label: area:runner
+  - label: area:crane
     type: pull_request
     body: '(?m)^- \[[xX]\] Crane$'
 
@@ -240,7 +240,7 @@ labels:
     type: issue
     title: '^\[Planned\]:'
     body: '(?m)^### Affected areas\r?\n\r?\n(?:[^,\r\n]+,\s*)*Reliability(?:,\s*[^,\r\n]+)*\r?$'
-  - label: area:runner
+  - label: area:crane
     type: issue
     title: '^\[Planned\]:'
     body: '(?m)^### Affected areas\r?\n\r?\n(?:[^,\r\n]+,\s*)*Crane(?:,\s*[^,\r\n]+)*\r?$'
@@ -290,7 +290,7 @@ labels:
     type: issue
     body: '(?m)^Retries, replay, or recovery\r?$'
 
-  - label: area:runner
+  - label: area:crane
     type: issue
     body: '(?m)^Crane connectivity or delivery\r?$'
 
