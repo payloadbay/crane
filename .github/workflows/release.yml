@@ -6,16 +6,8 @@ name: Release
 # reviewer to approve the protected `release` environment (one review covers all of them). A pull request, a tag push or
 # a manual run never publishes.
 on:
+  # No path filter: `Release validation` is a required check, and one that never reports would block the pull request.
   pull_request:
-    paths:
-      - cmd/**
-      - internal/**
-      - go.mod
-      - package.json
-      - deploy/**
-      - scripts/release/**
-      - scripts/install.*
-      - .github/workflows/release.yml
   release:
     types: [published]
   # Dry run only: the same builds and smoke tests, never a publish.
@@ -288,6 +280,25 @@ jobs:
           set -euo pipefail
           for file in deploy/Dockerfile deploy/Dockerfile.bin; do
             docker buildx build --platform linux/amd64,linux/arm64 --file "$file" dist
+          done
+
+  gate:
+    name: Release validation
+    if: always() && github.event_name != 'release'
+    needs: [binaries, smoke-binaries, packages, winget, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # The one required check for this workflow. A skipped or cancelled job counts as a failure too.
+      - name: Require every build and smoke test to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            if [[ "$result" != 'success' ]]; then echo 'A build or smoke test did not pass.' >&2; exit 1; fi
           done
 
   publish-binaries:
