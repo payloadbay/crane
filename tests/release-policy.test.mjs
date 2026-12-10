@@ -21,9 +21,8 @@ const pushing = (step) => step.with?.push === true || step.with?.push === "true"
 test("RP01 the workflow builds on pull requests, publishes only on a published release and keeps manual runs as a dry run", () => {
 	assert.deepEqual(workflow.on.release.types, ["published"]);
 	assert.equal(workflow.on.push, undefined);
-	for (const entry of ["deploy/**", "cmd/**", "internal/**", "go.mod"]) assert.ok(workflow.on.pull_request.paths.includes(entry), entry);
-	assert.ok(workflow.on.pull_request.paths.includes("scripts/release/**"));
-	assert.ok(workflow.on.pull_request.paths.includes(path));
+	assert.ok("pull_request" in workflow.on);
+	assert.equal(workflow.on.pull_request ?? null, null, "no filter: the required check must report on every pull request");
 	assert.ok("workflow_dispatch" in workflow.on);
 	assert.equal(workflow.on.workflow_dispatch ?? null, null, "a manual run takes no inputs and cannot ask to publish");
 	assert.doesNotMatch(source, /inputs\./);
@@ -176,7 +175,6 @@ test("RP08 the binaries cover every platform, are checksummed, attested and neve
 	assert.ok(publish.steps.some((step) => step.uses?.startsWith("actions/attest-build-provenance@") && step.with?.["subject-path"] === "dist/*"));
 	assert.match(runs(publish), /sha256sum -c SHA256SUMS/);
 	assert.match(runs(publish), /for script in install\.sh install\.ps1/, "the install scripts must be in dist, listed in SHA256SUMS, and so attested and uploaded with the binaries");
-	assert.ok(workflow.on.pull_request.paths.includes("scripts/install.*"));
 	for (const file of ["scripts/install.sh", "scripts/install.ps1"]) assert.ok(readFileSync(file, "utf8").length > 0, file);
 	assert.match(runs(publish), /already has its binaries/);
 	assert.doesNotMatch(runs(publish), /--clobber/);
@@ -315,4 +313,17 @@ test("RP16 winget gets only the newest stable release, rendered from the atteste
 		assert.equal(refused.status, 1);
 		assert.match(refused.stderr, /only stable releases/);
 	}
+});
+
+test("RP17 one required check covers every build and smoke test of a pull request", () => {
+	const gate = jobs.gate;
+	assert.equal(gate.name, "Release validation", "the organization baseline requires this exact name");
+	assert.equal(gate.if, "always() && github.event_name != 'release'", "it must also report when a test failed");
+	assert.deepEqual(gate.permissions, {});
+	const tests = Object.keys(jobs).filter((name) => name !== "gate" && jobs[name].if !== "github.event_name == 'release'");
+	assert.deepEqual([...gate.needs].sort(), tests.sort());
+	assert.equal(gate.steps[0].env.RESULTS, "${{ join(needs.*.result, ' ') }}");
+	const run = (results) => spawnSync("bash", ["-c", gate.steps[0].run], { env: { ...process.env, RESULTS: results } }).status;
+	assert.equal(run("success success success"), 0);
+	for (const result of ["failure", "cancelled", "skipped"]) assert.notEqual(run(`success ${result} success`), 0, result);
 });
