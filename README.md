@@ -41,9 +41,9 @@ Crane is a single static binary of about 7 MB with no runtime dependencies. It r
 
 ## Status
 
-Crane is unreleased. It speaks the Core Crane transport and works for a configured destination as well as for a Crane target in a forwarding target group, but neither is part of a published Core release yet. Do not point it at production, and do not treat it as a general reverse tunnel.
+Crane is at `0.x`, and Payload Bay itself is still an alpha, so configuration and protocol can change between minor versions. Crane is not a general reverse tunnel. It needs Payload Bay `v0.1.0-alpha.3` or newer, and works for a configured destination as well as for a Crane target in a forwarding target group.
 
-No release, binary or image exists until a maintainer publishes the first release (`v0.1.0-alpha.1`). The commands below show what each release provides. Releases are prereleases (`-alpha.N`, `-beta.N`, `-rc.N`) until `v1.0.0` and a prerelease never moves `latest`, so pin the exact version.
+Versions with a suffix (`-alpha.N`, `-beta.N`, `-rc.N`) are prereleases and never move `latest`. Pin the exact version. The [releases page](https://github.com/payloadbay/crane/releases) lists every version.
 
 ## Quick start with Docker
 
@@ -53,7 +53,7 @@ docker run --rm \
   -e PAYLOADBAY_CRANE_TARGET=http://host.docker.internal:3000/webhooks \
   -e PAYLOADBAY_CRANE_TOKEN \
   --add-host=host.docker.internal:host-gateway \
-  ghcr.io/payloadbay/crane:0.1.0-alpha.1
+  ghcr.io/payloadbay/crane:0.1.0
 ```
 
 `PAYLOADBAY_CRANE_TOKEN` comes from your shell or secret store, see [Get a token](#get-a-token). `--add-host` is only needed on Linux; Docker Desktop resolves `host.docker.internal` by itself.
@@ -69,7 +69,7 @@ services:
     # no ports: Crane is the only way in
 
   crane:
-    image: ghcr.io/payloadbay/crane:0.1.0-alpha.1
+    image: ghcr.io/payloadbay/crane:0.1.0
     restart: unless-stopped
     environment:
       PAYLOADBAY_URL: https://payloadbay.example
@@ -87,7 +87,7 @@ services:
 
 ```dockerfile
 FROM node:22-alpine
-COPY --from=ghcr.io/payloadbay/crane-bin:0.1.0-alpha.1 /crane /usr/local/bin/crane
+COPY --from=ghcr.io/payloadbay/crane-bin:0.1.0 /crane /usr/local/bin/crane
 ```
 
 Start it next to your process with your supervisor of choice, or run it as a separate container from the same image.
@@ -99,14 +99,14 @@ Start it next to your process with your supervisor of choice, or run it as a sep
 | `ghcr.io/payloadbay/crane` | distroless static, non-root (about 15 MB) | Run Crane as its own container |
 | `ghcr.io/payloadbay/crane-bin` | scratch, only `/crane` (about 9 MB) | `COPY --from` into your own image |
 
-Both are multi-architecture (`linux/amd64`, `linux/arm64`) and carry an SBOM, build provenance and a GitHub attestation. The runtime image runs as the unprivileged `nonroot` user, exposes no port and has no shell. Tags are the exact version (`0.1.0-alpha.1`), the channel while it is a prerelease (`alpha`, `beta`, `rc`), and for stable releases also `1.2`, `1` and `latest`.
+Both are multi-architecture (`linux/amd64`, `linux/arm64`) and carry an SBOM, build provenance and a GitHub attestation. The runtime image runs as the unprivileged `nonroot` user, exposes no port and has no shell. Tags are the exact version (`0.1.0`), the channel while it is a prerelease (`alpha`, `beta`, `rc`), and for stable releases also the minor, the major and `latest`.
 
 ## Install
 
 | System | Easiest way | Other ways |
 | --- | --- | --- |
 | macOS | [Homebrew](#homebrew) | [install script](#linux-and-macos), binary from the release |
-| Windows | [winget](#winget) (from the first stable release) | [install script](#windows), `.exe` from the release |
+| Windows | [winget](#winget) (once Microsoft has accepted it) | [install script](#windows), `.exe` from the release |
 | Debian, Ubuntu | `.deb` from the release | install script, Docker |
 | Fedora, RHEL | `.rpm` from the release | install script, Docker |
 | Other Linux, Alpine | install script or Homebrew | binary from the release, Docker |
@@ -121,13 +121,13 @@ Every release on the [releases page](https://github.com/payloadbay/crane/release
 | macOS Apple silicon / Intel | `crane-darwin-arm64`, `crane-darwin-x64` |
 | Linux x64 / arm64, any distribution | `crane-linux-x64`, `crane-linux-arm64` |
 | Debian, Ubuntu | `payloadbay-crane_<version>_amd64.deb`, `payloadbay-crane_<version>_arm64.deb` |
-| Fedora, RHEL, openSUSE | `payloadbay-crane-<version>.x86_64.rpm`, `payloadbay-crane-<version>.aarch64.rpm` |
+| Fedora, RHEL, openSUSE | `payloadbay-crane-<version>-1.x86_64.rpm`, `payloadbay-crane-<version>-1.aarch64.rpm` |
 
-The `.deb` and `.rpm` packages install `/usr/bin/crane`:
+The `.deb` and `.rpm` packages install `/usr/bin/crane`. The file names of a prerelease use `.` instead of `-`, for example `0.1.0.alpha.1`:
 
 ```sh
-sudo apt install ./payloadbay-crane_0.1.0~alpha.1_amd64.deb
-sudo dnf install ./payloadbay-crane-0.1.0~alpha.1.x86_64.rpm
+sudo apt install ./payloadbay-crane_0.1.0_amd64.deb
+sudo dnf install ./payloadbay-crane-0.1.0-1.x86_64.rpm
 ```
 
 The files are not code signed yet, so the checksum and the attestation are how you verify them. On macOS, a binary downloaded with a browser is quarantined by Gatekeeper and refuses to start; clear that with `xattr -d com.apple.quarantine crane-darwin-arm64`, or use the install script or `curl`, which do not set the quarantine flag. Homebrew avoids this too, since it does not quarantine what a formula installs.
@@ -137,7 +137,7 @@ The files are not code signed yet, so the checksum and the attestation are how y
 `install.sh` is a POSIX `sh` script that needs only `curl` or `wget` and `sha256sum`, `shasum` or `openssl`, so it also works in Alpine, `debian-slim` and busybox. It checks the checksum before installing, installs atomically, runs nothing it downloaded except `crane --version`, never uses `sudo` and never changes `PATH`. Take the script from the release you install, read it, then run it with a pinned version:
 
 ```sh
-VERSION=v0.1.0-alpha.1
+VERSION=v0.1.0
 curl --proto '=https' --tlsv1.2 -fsSLo install.sh \
   "https://github.com/payloadbay/crane/releases/download/$VERSION/install.sh"
 less install.sh
@@ -146,7 +146,7 @@ sh install.sh --version "$VERSION" --dir "$HOME/.local/bin"
 
 | Option | Meaning |
 | --- | --- |
-| `--version <tag>` | Required: a release tag such as `v0.1.0-alpha.1`, or `latest` for the newest stable release. Prereleases are never picked implicitly. |
+| `--version <tag>` | Required: a release tag such as `v0.1.0`, or `latest` for the newest stable release. Prereleases are never picked implicitly. |
 | `--dir <directory>` | Install directory, default `/usr/local/bin`. It must exist and be writable. |
 | `--name <file name>` | Installed file name, default `crane`. Use another one, such as `payloadbay-crane`, when Google's `crane` registry tool is already on `PATH`. |
 | `--repo <owner/name>` | Release repository, default `payloadbay/crane`. |
@@ -156,7 +156,7 @@ sh install.sh --version "$VERSION" --dir "$HOME/.local/bin"
 To do the same by hand:
 
 ```sh
-VERSION=0.1.0-alpha.1
+VERSION=0.1.0
 FILE=crane-linux-x64
 BASE=https://github.com/payloadbay/crane/releases/download/v$VERSION
 curl -fsSLO "$BASE/$FILE" -O "$BASE/SHA256SUMS"
@@ -172,14 +172,14 @@ The script reads `PAYLOADBAY_INSTALL_BASE_URL` and `PAYLOADBAY_INSTALL_API_URL` 
 `install.ps1` does the same in Windows PowerShell 5.1 or PowerShell 7+, without administrator rights. It picks the x64 or arm64 binary, verifies it with `Get-FileHash`, installs `crane.exe` into `$env:LOCALAPPDATA\crane` and prints, but never runs, the command that adds the directory to `PATH`. Options: `-Version` (required), `-Dir`, `-Name`, `-Repo`, `-DryRun` and `-VerifyAttestation`.
 
 ```powershell
-$Version = 'v0.1.0-alpha.1'
+$Version = 'v0.1.0'
 Invoke-WebRequest -UseBasicParsing -OutFile install.ps1 `
   "https://github.com/payloadbay/crane/releases/download/$Version/install.ps1"
 Get-Content install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $Version
 ```
 
-CI runs the script with PowerShell on Linux against a local fake release. It has not been run on Windows itself yet.
+CI runs the script with PowerShell on Linux against a local fake release. On Windows 11 it was checked by hand with PowerShell 5.1 and 7.
 
 ### Homebrew
 
@@ -189,11 +189,11 @@ For macOS and Linux, from the [Payload Bay tap](https://github.com/payloadbay/ho
 brew install payloadbay/tap/crane
 ```
 
-The release workflow updates the formula on every release, with the checksums of the attested release assets. It follows the newest stable release, and the newest prerelease until the first stable release exists. Google's `crane` formula installs a command with the same name, so the two cannot be installed side by side.
+The release workflow updates the formula on every release, with the checksums of the attested release assets. It follows the newest stable release. Google's `crane` formula installs a command with the same name, so the two cannot be installed side by side.
 
 ### winget
 
-For Windows, once the first stable release is accepted into winget:
+For Windows, once Microsoft has accepted the package:
 
 ```powershell
 winget install PayloadBay.Crane

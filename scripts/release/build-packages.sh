@@ -19,4 +19,10 @@ for pair in amd64:x64 arm64:arm64; do
   done
 done
 
+# GitHub replaces the "~" of a prerelease in an asset name with ".", so use that name here and in SHA256SUMS too. The
+# version inside the package keeps the "~", which is what package managers sort by.
+for file in "$dist"/payloadbay-crane*~*; do
+  if [[ -e "$file" ]]; then mv "$file" "$dist/$(basename "$file" | tr '~' '.')"; fi
+done
+
 (cd "$dist" && sha256sum payloadbay-crane*.deb payloadbay-crane*.rpm >> SHA256SUMS)
