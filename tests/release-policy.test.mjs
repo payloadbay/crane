@@ -327,3 +327,40 @@ test("RP17 one required check covers every build and smoke test of a pull reques
 	assert.equal(run("success success success"), 0);
 	for (const result of ["failure", "cancelled", "skipped"]) assert.notEqual(run(`success ${result} success`), 0, result);
 });
+
+test("RP18 the Linux packages are named and checksummed the way GitHub publishes them", () => {
+	const directory = mkdtempSync(join(tmpdir(), "crane-packages-"));
+	// A stand-in for nfpm that writes the same file names. The relative paths also work in Git Bash on Windows.
+	const script = String.raw`
+		set -euo pipefail
+		mkdir dist
+		touch dist/crane-linux-x64 dist/crane-linux-arm64 dist/SHA256SUMS
+		nfpm() {
+			local version
+			version=$(echo "$VERSION" | tr '-' '~')
+			case "$5" in
+				deb) echo "$NFPM_ARCH" > "dist/payloadbay-crane_"$version"_$NFPM_ARCH.deb" ;;
+				rpm) echo "$NFPM_ARCH" > "dist/payloadbay-crane-$version-1.$NFPM_ARCH.rpm" ;;
+			esac
+		}
+		export -f nfpm
+		bash build-packages.sh dist
+		cd dist
+		sha256sum -c SHA256SUMS > /dev/null
+		ls payloadbay-crane*`;
+	const build = (version) => {
+		const result = spawnSync("bash", ["-c", script], { cwd: directory, encoding: "utf8", env: { ...process.env, VERSION: version } });
+		assert.equal(result.status, 0, result.stderr);
+		rmSync(join(directory, "dist"), { recursive: true });
+
+		return result.stdout.trim().split("\n").sort();
+	};
+
+	try {
+		writeFileSync(join(directory, "build-packages.sh"), readFileSync("scripts/release/build-packages.sh", "utf8"));
+		for (const [version, name] of [["0.1.0-alpha.1", "0.1.0.alpha.1"], ["1.2.3", "1.2.3"]])
+			assert.deepEqual(build(version), [`payloadbay-crane-${name}-1.amd64.rpm`, `payloadbay-crane-${name}-1.arm64.rpm`, `payloadbay-crane_${name}_amd64.deb`, `payloadbay-crane_${name}_arm64.deb`]);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});

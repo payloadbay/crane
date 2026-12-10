@@ -41,9 +41,9 @@ Crane is a single static binary of about 7 MB with no runtime dependencies. It r
 
 ## Status
 
-Crane is unreleased. It speaks the Core Crane transport and works for a configured destination as well as for a Crane target in a forwarding target group, but neither is part of a published Core release yet. Do not point it at production, and do not treat it as a general reverse tunnel.
+Crane is an alpha: configuration and protocol can still change, so do not use it in production yet, and do not treat it as a general reverse tunnel. It needs Payload Bay `v0.1.0-alpha.3` or newer, and works for a configured destination as well as for a Crane target in a forwarding target group.
 
-No release, binary or image exists until a maintainer publishes the first release (`v0.1.0-alpha.1`). The commands below show what each release provides. Releases are prereleases (`-alpha.N`, `-beta.N`, `-rc.N`) until `v1.0.0` and a prerelease never moves `latest`, so pin the exact version.
+Versions with a suffix (`-alpha.N`, `-beta.N`, `-rc.N`) are prereleases. They never move `latest`, so pin the exact version. The [releases page](https://github.com/payloadbay/crane/releases) lists every version.
 
 ## Quick start with Docker
 
@@ -121,13 +121,13 @@ Every release on the [releases page](https://github.com/payloadbay/crane/release
 | macOS Apple silicon / Intel | `crane-darwin-arm64`, `crane-darwin-x64` |
 | Linux x64 / arm64, any distribution | `crane-linux-x64`, `crane-linux-arm64` |
 | Debian, Ubuntu | `payloadbay-crane_<version>_amd64.deb`, `payloadbay-crane_<version>_arm64.deb` |
-| Fedora, RHEL, openSUSE | `payloadbay-crane-<version>.x86_64.rpm`, `payloadbay-crane-<version>.aarch64.rpm` |
+| Fedora, RHEL, openSUSE | `payloadbay-crane-<version>-1.x86_64.rpm`, `payloadbay-crane-<version>-1.aarch64.rpm` |
 
-The `.deb` and `.rpm` packages install `/usr/bin/crane`:
+The `.deb` and `.rpm` packages install `/usr/bin/crane`. Their file names write a prerelease such as `0.1.0-alpha.1` as `0.1.0.alpha.1`:
 
 ```sh
-sudo apt install ./payloadbay-crane_0.1.0~alpha.1_amd64.deb
-sudo dnf install ./payloadbay-crane-0.1.0~alpha.1.x86_64.rpm
+sudo apt install ./payloadbay-crane_0.1.0.alpha.1_amd64.deb
+sudo dnf install ./payloadbay-crane-0.1.0.alpha.1-1.x86_64.rpm
 ```
 
 The files are not code signed yet, so the checksum and the attestation are how you verify them. On macOS, a binary downloaded with a browser is quarantined by Gatekeeper and refuses to start; clear that with `xattr -d com.apple.quarantine crane-darwin-arm64`, or use the install script or `curl`, which do not set the quarantine flag. Homebrew avoids this too, since it does not quarantine what a formula installs.
