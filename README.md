@@ -106,7 +106,7 @@ Both are multi-architecture (`linux/amd64`, `linux/arm64`) and carry an SBOM, bu
 | System | Easiest way | Other ways |
 | --- | --- | --- |
 | macOS | [Homebrew](#homebrew) | [install script](#linux-and-macos), binary from the release |
-| Windows | winget (planned) | [install script](#windows), `.exe` from the release |
+| Windows | [winget](#winget) (from the first stable release) | [install script](#windows), `.exe` from the release |
 | Debian, Ubuntu | `.deb` from the release | install script, Docker |
 | Fedora, RHEL | `.rpm` from the release | install script, Docker |
 | Other Linux, Alpine | install script or Homebrew | binary from the release, Docker |
@@ -191,9 +191,15 @@ brew install payloadbay/tap/crane
 
 The release workflow updates the formula on every release, with the checksums of the attested release assets. It follows the newest stable release, and the newest prerelease until the first stable release exists. Google's `crane` formula installs a command with the same name, so the two cannot be installed side by side.
 
-### winget (planned)
+### winget
 
-For Windows, `winget install PayloadBay.Crane` is planned once the first stable release exists. Until then, use the install script or the `.exe` from the release.
+For Windows, once the first stable release is accepted into winget:
+
+```powershell
+winget install PayloadBay.Crane
+```
+
+winget installs the release binary for your CPU as `crane`, without administrator rights. The release workflow proposes every new stable release to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs); it is available once Microsoft has merged it. Prereleases are not submitted, so use the install script or the `.exe` from the release for those.
 
 ## Get a token
 
@@ -265,7 +271,7 @@ Core classifies the reported status like an HTTP target response: `2xx` succeeds
 
 A maintainer publishes a GitHub Release for a tag `vMAJOR.MINOR.PATCH`, optionally with `-alpha.N`, `-beta.N` or `-rc.N`, and marks suffixed versions as prereleases. The release notes are generated from the merged pull requests, grouped by label as configured in [`.github/release.yml`](.github/release.yml); review them and name any breaking change before publishing.
 
-Publishing starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It validates the tag, checks that the commit is on `master` and passed CI, builds the binaries for every platform with the version from the tag and smoke-tests each one against a local Core stand-in, including the Linux binary on Alpine. It also installs the `.deb` on Ubuntu and the `.rpm` on Fedora and runs them. The publish jobs then wait in the protected `release` environment for a reviewer: one attaches the binaries, the `.deb` and `.rpm` packages, the install scripts and the checksums to the release, another pushes both images to GHCR from the same verified binaries, and the last one updates the [Homebrew formula](https://github.com/payloadbay/homebrew-tap) once the assets are attached. A published version is never replaced. Pull requests and manual runs build and test everything without publishing.
+Publishing starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It validates the tag, checks that the commit is on `master` and passed CI, builds the binaries for every platform with the version from the tag and smoke-tests each one against a local Core stand-in, including the Linux binary on Alpine. It also installs the `.deb` on Ubuntu and the `.rpm` on Fedora and runs them. The publish jobs then wait in the protected `release` environment for a reviewer: one attaches the binaries, the `.deb` and `.rpm` packages, the install scripts and the checksums to the release, another pushes both images to GHCR from the same verified binaries, and another updates the [Homebrew formula](https://github.com/payloadbay/homebrew-tap) once the assets are attached. A Windows job then installs the published binary with winget, and for the newest stable release the last job opens the pull request to winget with the `WINGET_PKGS_TOKEN` secret of the `release` environment. A published version is never replaced. Pull requests and manual runs build and test everything without publishing.
 
 ## Development
 
@@ -287,7 +293,7 @@ bun run check     # gofmt, go vet, Go tests with the race detector and coverage,
 | `internal/agent/` | Configuration, the tunnel stream (`Connect`), local delivery and acknowledgement of one pushed request (`Handle`), and the loop with reconnect backoff, parallel deliveries and graceful stop (`RunLoop`) |
 | `deploy/` | `Dockerfile` (runtime image), `Dockerfile.bin` (binary-only image) and `nfpm.yaml` (Linux packages) |
 | `scripts/install.sh`, `scripts/install.ps1` | The checksum-verifying installers attached to each release |
-| `scripts/release/` | Builds the binaries and Linux packages, stages the images, resolves the tag and smoke-tests a build |
+| `scripts/release/` | Builds the binaries and Linux packages, stages the images, resolves the tag, renders, tests and submits the winget manifests, and smoke-tests a build |
 | `tests/` | Install script and release policy tests, and the Node Core stand-in used by the smoke test |
 
 The Go tests run against a local Core stand-in and receiver over real sockets and cover the contract, push and parallel delivery, lease expiry, authentication failures, `5xx` backoff, silent and dropped tunnels, connections dropped mid-line and mid-acknowledgement, reconnects and graceful shutdown.

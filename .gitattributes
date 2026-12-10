@@ -1,0 +1,2 @@
+# The release scripts also run in Git Bash on Windows runners, which check text files out with CRLF by default.
+*.sh text eol=lf
