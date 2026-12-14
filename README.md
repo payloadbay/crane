@@ -24,15 +24,19 @@
 
 # Payload Bay Crane
 
-Crane delivers events from Payload Bay to an application that has no public port. Payload Bay receives and stores the webhook; Crane runs next to your application, keeps one permanent outbound HTTPS connection to Payload Bay, like a tunnel, and forwards every delivery pushed down it to a fixed local URL. Nothing has to accept inbound traffic.
+Crane delivers events from Payload Bay to an application that has no public port. Payload Bay receives and stores the webhook; Crane runs next to your application, keeps one permanent outbound HTTPS connection to Payload Bay, like a tunnel, and forwards every delivery pushed down it to the local URL of its target, or to `PAYLOADBAY_CRANE_TARGET` when the target sets none. Nothing has to accept inbound traffic.
 
 Crane is a single static binary of about 7 MB with no runtime dependencies. It reads its configuration from the environment only and never logs the token, the target URL or a payload.
 
+This README covers the Crane agent: installing, configuring and running it. How Crane targets, destinations and routing work in Payload Bay, and the API to manage Crane tokens, are described in the Payload Bay docs: [Crane](https://github.com/payloadbay/payloadbay/blob/master/docs/crane/README.md), [Crane reference](https://github.com/payloadbay/payloadbay/blob/master/docs/crane/reference.md) and the [API reference](https://github.com/payloadbay/payloadbay/blob/master/docs/api.md#forwarding-to-healthy-targets).
+
 - [Status](#status)
-- [Quick start with Docker](#quick-start-with-docker)
+- [Quick start](#quick-start)
 - [Install](#install)
-- [Get a token](#get-a-token)
+- [Run with Docker](#run-with-docker)
 - [Configuration](#configuration)
+- [One Crane for several targets](#one-crane-for-several-targets)
+- [Troubleshooting](#troubleshooting)
 - [Behavior](#behavior)
 - [Protocol](#protocol)
 - [Releases](#releases)
@@ -41,65 +45,38 @@ Crane is a single static binary of about 7 MB with no runtime dependencies. It r
 
 ## Status
 
-Crane is at `0.x`, and Payload Bay itself is still an alpha, so configuration and protocol can change between minor versions. Crane is not a general reverse tunnel. It needs Payload Bay `v0.1.0-alpha.3` or newer, and works for a configured destination as well as for a Crane target in a forwarding target group.
+Crane is at `0.x`, and Payload Bay itself is still an alpha, so configuration and protocol can change between minor versions. Crane is not a general reverse tunnel. It needs Payload Bay `v0.1.0-alpha.3` or newer and delivers for Crane targets of a destination.
 
 Versions with a suffix (`-alpha.N`, `-beta.N`, `-rc.N`) are prereleases and never move `latest`. Pin the exact version. The [releases page](https://github.com/payloadbay/crane/releases) lists every version.
 
-## Quick start with Docker
+## Quick start
+
+You need a Payload Bay project where you can edit destinations, and an app that accepts webhooks, for example on `http://127.0.0.1:3000/webhooks`.
+
+**1. Install Crane.**
 
 ```sh
-docker run --rm \
-  -e PAYLOADBAY_URL=https://payloadbay.example \
-  -e PAYLOADBAY_CRANE_TARGET=http://host.docker.internal:3000/webhooks \
-  -e PAYLOADBAY_CRANE_TOKEN \
-  --add-host=host.docker.internal:host-gateway \
-  ghcr.io/payloadbay/crane:0.1.0
+brew install payloadbay/tap/crane    # macOS and Linux
+crane --version                      # prints 0.1.0 or newer
 ```
 
-`PAYLOADBAY_CRANE_TOKEN` comes from your shell or secret store, see [Get a token](#get-a-token). `--add-host` is only needed on Linux; Docker Desktop resolves `host.docker.internal` by itself.
+For other systems see [Install](#install), for containers see [Run with Docker](#run-with-docker). If `crane --version` prints the help of a container registry tool, Google's `crane` is first on your `PATH`; install this one under another name with the [install script](#linux-and-macos) and `--name payloadbay-crane`.
 
-### Docker Compose
+**2. Get a Crane token in the dashboard.**
 
-Run Crane as a sidecar of the service that receives the events. The receiver needs no published port; Crane reaches it over the Compose network.
+In the project, open **Destinations** and click **Connect a Crane**. Give the Crane a name, then for each app enter a **Name** and its **Local URL**, the address of your app as Crane sees it, for example `http://127.0.0.1:3000/webhooks`. Click **Continue** and copy the token (`pabc_...`); it is shown only once. The page then shows the start command with your token and server URL filled in. To add one Crane target to an existing destination instead, use **Add target** on the destination, choose **Crane** and pick a Crane. A new token for a Crane is on its own page under **Destinations**.
 
-```yaml
-services:
-  app:
-    image: example/app
-    # no ports: Crane is the only way in
+Scripts can do the same through the API, see the [Payload Bay API reference](https://github.com/payloadbay/payloadbay/blob/master/docs/api.md#forwarding-to-healthy-targets).
 
-  crane:
-    image: ghcr.io/payloadbay/crane:0.1.0
-    restart: unless-stopped
-    environment:
-      PAYLOADBAY_URL: https://payloadbay.example
-      PAYLOADBAY_CRANE_TARGET: http://app:3000/webhooks
-      PAYLOADBAY_CRANE_TOKEN: ${PAYLOADBAY_CRANE_TOKEN}
-    stop_grace_period: 15s
-    depends_on: [app]
+**3. Run Crane.**
+
+```sh
+export PAYLOADBAY_URL=https://payloadbay.example   # your Payload Bay instance, no path
+export PAYLOADBAY_CRANE_TOKEN=pabc_...              # from your secret store, see step 2
+crane
 ```
 
-`docker compose down` sends `SIGTERM`: Crane finishes the delivery in flight and exits. Keep `stop_grace_period` above `PAYLOADBAY_CRANE_GRACE_MS` (10 seconds by default) so Docker does not kill it first.
-
-### Add Crane to your own image
-
-`ghcr.io/payloadbay/crane-bin` holds nothing but the binary at `/crane`, built for `linux/amd64` and `linux/arm64`. Copy it into any image; the binary is static, so it runs on Debian, Alpine, distroless and scratch alike.
-
-```dockerfile
-FROM node:22-alpine
-COPY --from=ghcr.io/payloadbay/crane-bin:0.1.0 /crane /usr/local/bin/crane
-```
-
-Start it next to your process with your supervisor of choice, or run it as a separate container from the same image.
-
-### Images
-
-| Image | Base | Use |
-| --- | --- | --- |
-| `ghcr.io/payloadbay/crane` | distroless static, non-root (about 15 MB) | Run Crane as its own container |
-| `ghcr.io/payloadbay/crane-bin` | scratch, only `/crane` (about 9 MB) | `COPY --from` into your own image |
-
-Both are multi-architecture (`linux/amd64`, `linux/arm64`) and carry an SBOM, build provenance and a GitHub attestation. The runtime image runs as the unprivileged `nonroot` user, exposes no port and has no shell. Tags are the exact version (`0.1.0`), the channel while it is a prerelease (`alpha`, `beta`, `rc`), and for stable releases also the minor, the major and `latest`.
+Crane prints `crane: connected`, and the dialog in the dashboard switches to "Crane connected". Events that reach a route forwarding to this destination now arrive at your app, and Crane prints `crane: delivery reported` for each one. For a local development instance of Payload Bay, use `http://127.0.0.1:<port>` as `PAYLOADBAY_URL`, not `http://localhost:<port>`, see [Troubleshooting](#troubleshooting).
 
 ## Install
 
@@ -201,15 +178,61 @@ winget install PayloadBay.Crane
 
 winget installs the release binary for your CPU as `crane`, without administrator rights. The release workflow proposes every new stable release to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs); it is available once Microsoft has merged it. Prereleases are not submitted, so use the install script or the `.exe` from the release for those.
 
-## Get a token
+## Run with Docker
 
-In Payload Bay, create the Crane credential through the API with an account or API key that has `destinations.configure` and `payload.read`:
+```sh
+docker run --rm \
+  -e PAYLOADBAY_URL=https://payloadbay.example \
+  -e PAYLOADBAY_CRANE_TOKEN \
+  --add-host=host.docker.internal:host-gateway \
+  ghcr.io/payloadbay/crane:0.1.0
+```
 
-- for a forwarding target (`"kind": "crane"`): `POST /api/v1/targets/{targetId}/crane`
-- for several Crane targets of one project, served by one Crane: `POST /api/v1/projects/{projectId}/crane-credentials` with the target IDs, see [One Crane for several targets](#one-crane-for-several-targets)
-- for a destination: `POST /api/v1/destinations/{destinationId}/crane`, then publish the route again
+`PAYLOADBAY_CRANE_TOKEN` comes from your shell or secret store, see the [quick start](#quick-start). Inside the container, `localhost` is the container itself, so set the target's local URL in Payload Bay to the address the container sees, for example `http://host.docker.internal:3000/webhooks`. `--add-host` is only needed on Linux; Docker Desktop resolves `host.docker.internal` by itself.
 
-The response contains a `pabc_...` token, shown once. Posting again rotates it and revokes the previous one; `DELETE` revokes it. Keep it in your secret store and pass it only through `PAYLOADBAY_CRANE_TOKEN`, never as an argument or inside an image.
+### Docker Compose
+
+Run Crane as a sidecar of the service that receives the events. The receiver needs no published port; Crane reaches it over the Compose network, so the target's local URL in Payload Bay is for example `http://app:3000/webhooks`.
+
+```yaml
+services:
+  app:
+    image: example/app
+    # listens on port 3000 inside the network, no ports: Crane is the only way in
+
+  crane:
+    image: ghcr.io/payloadbay/crane:0.1.0
+    restart: unless-stopped
+    environment:
+      PAYLOADBAY_URL: https://payloadbay.example
+      PAYLOADBAY_CRANE_TOKEN: ${PAYLOADBAY_CRANE_TOKEN}
+      # Optional: only these origins may be named by a target's local URL.
+      PAYLOADBAY_CRANE_ALLOW: http://app:3000
+    stop_grace_period: 15s
+    depends_on: [app]
+```
+
+Compose takes `PAYLOADBAY_CRANE_TOKEN` from your shell or from a `.env` file next to `compose.yaml`. `docker compose down` sends `SIGTERM`: Crane finishes the delivery in flight and exits. Keep `stop_grace_period` above `PAYLOADBAY_CRANE_GRACE_MS` (10 seconds by default) so Docker does not kill it first.
+
+### Add Crane to your own image
+
+`ghcr.io/payloadbay/crane-bin` holds nothing but the binary at `/crane`, built for `linux/amd64` and `linux/arm64`. Copy it into any image; the binary is static, so it runs on Debian, Alpine, distroless and scratch alike.
+
+```dockerfile
+FROM node:22-alpine
+COPY --from=ghcr.io/payloadbay/crane-bin:0.1.0 /crane /usr/local/bin/crane
+```
+
+Start it next to your process with your supervisor of choice, or run it as a separate container from the same image.
+
+### Images
+
+| Image | Base | Use |
+| --- | --- | --- |
+| `ghcr.io/payloadbay/crane` | distroless static, non-root (about 15 MB) | Run Crane as its own container |
+| `ghcr.io/payloadbay/crane-bin` | scratch, only `/crane` (about 9 MB) | `COPY --from` into your own image |
+
+Both are multi-architecture (`linux/amd64`, `linux/arm64`) and carry an SBOM, build provenance and a GitHub attestation. The runtime image runs as the unprivileged `nonroot` user, exposes no port and has no shell. Tags are the exact version (`0.1.0`), the channel while it is a prerelease (`alpha`, `beta`, `rc`), and for stable releases also the minor, the major and `latest`.
 
 ## Configuration
 
@@ -217,25 +240,24 @@ Configuration is environment only. The server URL, the local target and the toke
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `PAYLOADBAY_URL` | yes | | Payload Bay HTTPS origin, no path. Plain HTTP is accepted only on loopback, for development. |
-| `PAYLOADBAY_CRANE_TARGET` | for one target | | The local HTTP(S) URL for deliveries whose target sets no local URL in Payload Bay. Required unless every target served by this Crane sets its own. |
-| `PAYLOADBAY_CRANE_TOKEN` | yes | | The Crane credential (`pabc_...`). |
-| `PAYLOADBAY_CRANE_RETRY_INTERVAL_MS` | no | 1000 | First reconnect delay after the tunnel drops (250 to 10000); it doubles with every failed attempt. |
+| `PAYLOADBAY_URL` | yes | | Payload Bay HTTPS origin, no path. Plain HTTP is accepted only for `127.0.0.1` and `[::1]` (not `localhost`), for local development. |
+| `PAYLOADBAY_CRANE_TOKEN` | yes | | The Crane token (`pabc_...`) from the dashboard. |
+| `PAYLOADBAY_CRANE_TARGET` | no | | Fallback local HTTP(S) URL for deliveries whose target sets no local URL in Payload Bay. Not needed when every target served by this Crane sets its own. |
+| `PAYLOADBAY_CRANE_ALLOW` | no | | Comma-separated origins (`scheme://host[:port]`, no path), for example `http://app:3000,http://billing:8080`. A local URL set in Payload Bay must match one of them; `PAYLOADBAY_CRANE_TARGET` is not checked. Unset, any origin is accepted except cloud metadata addresses. |
 | `PAYLOADBAY_CRANE_TIMEOUT_MS` | no | 15000 | Longest wait for the local receiver (1000 to 60000), further bounded by the lease. |
+| `PAYLOADBAY_CRANE_RETRY_INTERVAL_MS` | no | 1000 | First reconnect delay after the tunnel drops (250 to 10000); it doubles with every failed attempt. |
 | `PAYLOADBAY_CRANE_MAX_BACKOFF_MS` | no | 10000 | Cap on the reconnect backoff after transport failures (1000 to 10000). |
 | `PAYLOADBAY_CRANE_GRACE_MS` | no | 10000 | How long the deliveries in flight may finish after a stop signal (0 to 120000). |
-| `PAYLOADBAY_CRANE_ALLOW` | no | | Comma-separated origins (`http://app:3000,http://billing:8080`) a local URL from Payload Bay must match. Unset, any origin is accepted except cloud metadata addresses. |
 
-```sh
-export PAYLOADBAY_URL=https://payloadbay.example
-export PAYLOADBAY_CRANE_TARGET=http://localhost:3000/webhooks
-export PAYLOADBAY_CRANE_TOKEN=...   # from your secret store
-crane
-```
+Out of range values are rejected, not clamped. `crane --version` prints the version and `crane --help` a short usage note. Crane prints a start message and one line per event (`connected`, `delivery reported`, `connection lost`, `transport unavailable`). It exits with code 1 for a malformed configuration or a rejected credential.
 
-### One Crane for several targets
+## One Crane for several targets
 
-One Crane and one token can serve several Crane targets of a project. Set each target's local URL in Payload Bay (for example `http://billing:8080/webhooks/stripe`, as Crane sees it inside its network); Payload Bay sends it with every delivery for that target, and Crane delivers there instead of to `PAYLOADBAY_CRANE_TARGET`. Because Payload Bay chooses these addresses:
+One Crane and one token can serve several Crane targets of a project, for example an app that receives Stripe, Creem and Twitch webhooks on different paths. Give each target its own local URL in Payload Bay (for example `http://app:3000/payment/stripe/webhook`, as Crane sees it inside its network); Payload Bay sends it with every delivery for that target, so Crane needs no per target setting and a new route needs no change where Crane runs.
+
+One Crane serves several targets by default: add more apps on the **Connect a Crane** page, or pick an existing Crane when you add a Crane target to a destination. A running Crane picks up new targets from its next heartbeat without a restart. Which route reaches which target is decided in Payload Bay, for example with one destination per route or a routing rule; see the [Crane guide](https://github.com/payloadbay/payloadbay/blob/master/docs/crane/README.md) in the Payload Bay docs.
+
+Because Payload Bay chooses these addresses:
 
 - only the status of such a delivery is reported back, never the response body or content type, so a local URL cannot be used to read a private service;
 - the URL must be `http` or `https` without credentials or fragment and at most 2048 characters, and must match `PAYLOADBAY_CRANE_ALLOW` when it is set;
@@ -244,7 +266,19 @@ One Crane and one token can serve several Crane targets of a project. Set each t
 
 Set `PAYLOADBAY_CRANE_ALLOW` to the origins of your receivers to limit what Payload Bay can reach through this Crane.
 
-`crane --version` prints the version and `crane --help` the variables. Crane prints a start message and one line per event (`connected`, `delivery reported`, `connection lost`, `transport unavailable`). It exits with code 1 for a malformed configuration or a rejected credential.
+## Troubleshooting
+
+Crane prints the same line for every start failure, "Crane stopped. Check configuration and destination authorization.", and exits with code 1. Check these first:
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Exits at start with "Check configuration" | `PAYLOADBAY_URL` uses plain HTTP on a host other than `127.0.0.1` or `[::1]`. `http://localhost:3000` and `http://host.docker.internal:3000` are refused; use `http://127.0.0.1:3000` for a local instance on the same machine, and HTTPS for anything else, including a container that talks to Payload Bay on the host. |
+| Exits at start with "Check configuration" | `PAYLOADBAY_URL` has a path or query (use the origin only, such as `https://payloadbay.example`), `PAYLOADBAY_CRANE_TOKEN` is missing or still a placeholder, an entry in `PAYLOADBAY_CRANE_ALLOW` has a path, or a `_MS` value is out of range. |
+| "Payload Bay rejected the credential", exit 1 | The token was revoked or replaced, or its creator lost access. Create a new one on the Crane's page under **Destinations**, and restart Crane with it. Crane does not retry this. |
+| Prints `transport unavailable` or `connection lost` and keeps retrying | Crane cannot reach Payload Bay: wrong instance URL, DNS, or a firewall or proxy that blocks outbound HTTPS. Crane reconnects with backoff on its own once the connection works. |
+| Target stays "Not connected yet" in the dashboard | Crane is not running, runs with another instance's URL, or uses a token of another target. Compare with the start command on the Crane's page under **Destinations**. |
+| Connected, but the app receives nothing and the target turns Paused | Crane cannot reach the local URL: the app is not listening there, `localhost` inside a container means the container itself (use the service name or `host.docker.internal`), or the origin is not in `PAYLOADBAY_CRANE_ALLOW`. Crane still prints `delivery reported` or `delivery not reported` for such a delivery, so check the event in the dashboard. |
+| The app receives an event twice | Delivery is at least once. Deduplicate on the `x-payloadbay-delivery-id` header. |
 
 ## Behavior
 
@@ -265,7 +299,7 @@ Both endpoints require `Authorization: Bearer <token>` and answer with `cache-co
 
 `POST /api/v1/crane/deliveries/:id/complete` takes `{ "leaseToken": "...", "result": ... }` where `result` is `{ "status", "bodyBase64", "contentType" }` (at most 64 KiB of response) or `{ "networkError": "local_delivery_failed" }`, and answers `204`. A repeat of the same report is accepted; an expired, superseded, foreign or revoked lease gets `409 stale_delivery`, a different report for the same lease `409 delivery_result_changed`, and a malformed body `400 invalid_input`.
 
-Core classifies the reported status like an HTTP target response: `2xx` succeeds; `3xx`, `408`, `425`, `429` and `5xx` hold the target and fail over; other `4xx` fail the event. The same two endpoints serve a credential for a Core destination and one for a Crane target, so Crane needs no configuration for either.
+Core classifies the reported status like an HTTP target response: `2xx` succeeds; `3xx`, `408`, `425`, `429` and `5xx` hold the target and fail over; other `4xx` fail the event. The same two endpoints serve a token for one Crane target and a token shared by several, so Crane needs no configuration for either.
 
 ## Releases
 
