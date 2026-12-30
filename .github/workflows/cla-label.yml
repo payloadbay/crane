@@ -1,0 +1,64 @@
+name: CLA Label
+
+# CLA assistant reports its result as the commit status "license/cla".
+on:
+  status:
+
+permissions:
+  pull-requests: write
+  statuses: read
+
+concurrency:
+  group: cla-label-${{ github.event.context }}-${{ github.event.sha }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    name: Synchronize CLA Label
+    if: github.event.context == 'license/cla'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Add or remove needs:cla
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const label = "needs:cla";
+            const { owner, repo } = context.repo;
+            const sha = context.payload.sha;
+
+            // Read the current status because events can arrive out of order.
+            const statuses = await github.paginate(
+              github.rest.repos.listCommitStatusesForRef,
+              { owner, repo, ref: sha, per_page: 100 },
+            );
+            const status = statuses.find(
+              (entry) => entry.context === "license/cla",
+            );
+            if (!status) {
+              core.info(`No license/cla status on ${sha}.`);
+              return;
+            }
+
+            const openPullRequests = await github.paginate(
+              github.rest.pulls.list,
+              { owner, repo, state: "open", per_page: 100 },
+            );
+            const pullRequests = openPullRequests.filter(
+              (pullRequest) => pullRequest.head.sha === sha,
+            );
+
+            for (const pullRequest of pullRequests) {
+              const issue = { owner, repo, issue_number: pullRequest.number };
+              const labeled = pullRequest.labels.some(
+                (entry) => entry.name === label,
+              );
+
+              if (status.state === "success" && labeled) {
+                await github.rest.issues.removeLabel({ ...issue, name: label });
+                core.info(`Removed ${label} from #${pullRequest.number}.`);
+              } else if (status.state !== "success" && !labeled) {
+                await github.rest.issues.addLabels({ ...issue, labels: [label] });
+                core.info(`Added ${label} to #${pullRequest.number}.`);
+              }
+            }
