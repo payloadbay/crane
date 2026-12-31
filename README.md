@@ -1,25 +1,30 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-dark-rounded.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-light-rounded.svg">
-    <img src="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-light-rounded.svg" alt="Payload Bay" width="640">
-  </picture>
+  <a href="https://payloadbay.dev">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-dark-transparent.svg">
+      <img src="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-transparent.svg" alt="Payload Bay" width="420">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
-  <strong>A safe landing place for every event.</strong>
-  <br>
-  Receive instantly. Deliver reliably.
+  <strong>Brings events to applications without a public address</strong>
 </p>
 
 <p align="center">
-  <a href="https://payloadbay.dev">Website</a>
-  ·
-  <a href="https://github.com/orgs/payloadbay/discussions">Discussions</a>
-  ·
-  <a href="https://github.com/payloadbay/payloadbay">Payload Bay Core</a>
-  ·
-  <a href="https://github.com/payloadbay">GitHub organization</a>
+  <a href="https://github.com/payloadbay/crane/releases"><img src="https://img.shields.io/github/v/release/payloadbay/crane?style=flat-square&label=release&labelColor=09182B&color=156FDE" alt="Latest release"></a>
+  <a href="https://github.com/payloadbay/crane/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/payloadbay/crane/ci.yml?branch=master&style=flat-square&label=tests&labelColor=09182B" alt="Tests on master"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-156FDE?style=flat-square&labelColor=09182B" alt="License: AGPL-3.0"></a>
+</p>
+
+<p align="center">
+  <a href="https://payloadbay.dev"><strong>Website</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://docs.payloadbay.dev/crane/overview"><strong>Crane guide</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#quick-start"><strong>Quick start</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/orgs/payloadbay/discussions"><strong>Discussions</strong></a>
 </p>
 
 # Payload Bay Crane
@@ -45,7 +50,7 @@ This README covers the Crane agent: installing, configuring and running it. How 
 
 ## Status
 
-Crane is at `0.x`, and Payload Bay itself is still an alpha, so configuration and protocol can change between minor versions. Crane is not a general reverse tunnel. It needs Payload Bay `v0.1.0-alpha.3` or newer and delivers for Crane targets of a destination.
+Crane is at `0.x`, and Payload Bay itself is in public beta, so configuration and protocol can change between minor versions. Crane is not a general reverse tunnel. It needs Payload Bay `v0.1.0-alpha.3` or newer and delivers for Crane targets of a destination.
 
 Versions with a suffix (`-alpha.N`, `-beta.N`, `-rc.N`) are prereleases and never move `latest`. Pin the exact version. The [releases page](https://github.com/payloadbay/crane/releases) lists every version.
 
