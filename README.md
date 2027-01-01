@@ -1,14 +1,10 @@
 <p align="center">
   <a href="https://payloadbay.dev">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-dark-transparent.svg">
-      <img src="https://raw.githubusercontent.com/payloadbay/brand/master/dist/logo/payloadbay-logo-transparent.svg" alt="Payload Bay" width="420">
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/payloadbay/.github/master/profile/assets/crane-dark.svg">
+      <img src="https://raw.githubusercontent.com/payloadbay/.github/master/profile/assets/crane-light.svg" alt="Crane, webhooks for apps without a public address. Crane runs next to your app and opens one outbound HTTPS connection to Payload Bay. Events come in through it. No open port is needed." width="100%">
     </picture>
   </a>
-</p>
-
-<p align="center">
-  <strong>Brings events to applications without a public address</strong>
 </p>
 
 <p align="center">
@@ -64,6 +60,7 @@ You need a Payload Bay project where you can edit destinations, and an app that 
 
 ```sh
 brew install payloadbay/tap/crane    # macOS and Linux
+winget install PayloadBay.Crane      # Windows, then open a new terminal
 crane --version                      # prints 0.1.0 or newer
 ```
 
