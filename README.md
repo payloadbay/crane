@@ -90,7 +90,7 @@ Crane prints `crane: connected`, and the dialog in the dashboard switches to "Cr
 | System | Easiest way | Other ways |
 | --- | --- | --- |
 | macOS | [Homebrew](#homebrew) | [install script](#linux-and-macos), binary from the release |
-| Windows | [winget](#winget) (once Microsoft has accepted it) | [install script](#windows), `.exe` from the release |
+| Windows | [winget](#winget) | [install script](#windows), `.exe` from the release |
 | Debian, Ubuntu | `.deb` from the release | install script, Docker |
 | Fedora, RHEL | `.rpm` from the release | install script, Docker |
 | Other Linux, Alpine | install script or Homebrew | binary from the release, Docker |
@@ -177,13 +177,13 @@ The release workflow updates the formula on every release, with the checksums of
 
 ### winget
 
-For Windows, once Microsoft has accepted the package:
+For Windows:
 
 ```powershell
 winget install PayloadBay.Crane
 ```
 
-winget installs the release binary for your CPU as `crane`, without administrator rights. The release workflow proposes every new stable release to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs); it is available once Microsoft has merged it. Prereleases are not submitted, so use the install script or the `.exe` from the release for those.
+winget installs the release binary for your CPU as `crane`, without administrator rights. The release workflow proposes every new stable release to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs); it is available shortly after Microsoft has merged it. Prereleases are not submitted, so use the install script or the `.exe` from the release for those.
 
 ## Run with Docker
 
